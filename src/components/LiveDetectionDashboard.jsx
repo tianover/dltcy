@@ -103,7 +103,7 @@ function CameraConfigPanel({ apiBase, onCameraAdded, models }) {
     if (!url || !id) { setErr('请填写摄像头ID和URL'); return; }
     setLoading(true); setErr(null)
     try {
-      const modelPath = selectedModel || 'yolov8n.pt'
+      const modelPath = selectedModel || 'yolo11n.pt'
       const res = await fetch(`${apiBase}/cameras`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -146,7 +146,7 @@ function CameraConfigPanel({ apiBase, onCameraAdded, models }) {
             onChange={e => setSelectedModel(e.target.value)}
             style={styles.input}
           >
-            <option value="yolov8n.pt">默认模型 (yolov8)</option>
+            <option value="yolo11n.pt">默认模型 (yolo11)</option>
             {models.map(m => (
               <option key={m.path} value={m.path}>
                 {m.path.split('/')[2]} ({m.size_mb} MB)
@@ -531,7 +531,7 @@ export default function LiveDetectionDashboard({
                     <div>
                       <div style={{ fontWeight: 500, fontSize: 13 }}>{cam.camera_id}</div>
                       <div style={{ fontSize: 11, color: 'var(--color-text-muted)' }}>
-                        {cam.model_path?.split('/')[2] || 'yolov8'}
+                        {cam.model_path?.split('/')[2] || 'yolo11'}
                       </div>
                     </div>
                     <button

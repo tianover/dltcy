@@ -228,7 +228,7 @@ class DatasetMeta(BaseModel):
 class TrainRequest(BaseModel):
     """训练请求模型"""
     dataset_id: str                    # 数据集ID
-    model_size: str = "yolov8n"        # 模型大小（n/s/m/l/x）
+    model_size: str = "yolo11n"        # 模型大小（n/s/m/l/x）
     epochs: int = 50                   # 训练轮数
     imgsz: int = 640                  # 输入图像尺寸
     batch: int = 16                   # 批次大小
@@ -766,9 +766,11 @@ def train_model(
         logs = []
 
         # 加载预训练模型
-        pretrained_path = PRETRAINED_MODELS_ROOT / f"{model_size}.pt"
+        # YOLO11 模型命名转换：yolov8n -> yolo11n
+        model_name = model_size.replace('yolov8', 'yolo11')
+        pretrained_path = PRETRAINED_MODELS_ROOT / f"{model_name}.pt"
         if not pretrained_path.exists():
-            pretrained_path = PRETRAINED_MODELS_ROOT / "yolov8n.pt"
+            pretrained_path = PRETRAINED_MODELS_ROOT / "yolo11n.pt"
         model = YOLO(str(pretrained_path))
 
         # 定义回调函数用于跟踪进度

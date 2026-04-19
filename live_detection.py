@@ -69,7 +69,9 @@ INFER_SIZE = 640
 MAX_ALERTS = 10000
 
 # 模型路径配置
-DEFAULT_MODEL_PATH = "yolov8n.pt"
+# 项目数据根目录
+_DATA_ROOT = Path(os.getenv("DATA_ROOT", "./data"))
+DEFAULT_MODEL_PATH = str(_DATA_ROOT / "models" / "original" / "yolo11n.pt")
 
 # ==================== FastAPI应用初始化 ====================
 
@@ -107,7 +109,7 @@ def init_cameras_table():
         CREATE TABLE IF NOT EXISTS cameras (
             camera_id TEXT PRIMARY KEY,
             url TEXT NOT NULL,
-            model_path TEXT DEFAULT 'yolov8n.pt',
+            model_path TEXT DEFAULT 'yolo11n.pt',
             created_at INTEGER DEFAULT (strftime('%s', 'now'))
         )
     """)
@@ -138,7 +140,7 @@ class Camera(BaseModel):
     """摄像头配置模型"""
     camera_id: str           # 摄像头唯一标识
     url: str               # RTSP/HTTP视频流地址
-    model_path: str = "yolov8n.pt"  # 使用的模型文件路径
+    model_path: str = "yolo11n.pt"  # 使用的模型文件路径
 
 class Alert(BaseModel):
     """报警记录模型"""
@@ -283,6 +285,10 @@ def get_model(model_path: str = None):
     # 获取模型路径
     if model_path is None:
         model_path = os.getenv("MODEL_PATH", str(DEFAULT_MODEL_PATH))
+
+    # 如果传入的只是文件名（非完整路径），则使用预训练模型目录
+    if model_path and not os.path.isabs(model_path) and '/' not in model_path and '\\' not in model_path:
+        model_path = str(_DATA_ROOT / "models" / "original" / model_path)
 
     # 已加载则直接返回
     if model_path in models:

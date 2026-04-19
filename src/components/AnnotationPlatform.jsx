@@ -182,6 +182,7 @@ const styles = {
     border: '1px solid var(--color-border)',
     borderRadius: 16,
     padding: 20,
+    overflow: 'hidden',
   },
   cardHeader: {
     background: 'linear-gradient(135deg, rgba(0, 245, 255, 0.05) 0%, rgba(59, 130, 246, 0.05) 100%)',
@@ -330,7 +331,6 @@ function AnnotationCanvas({ file, activeLabel, labels, onUpdateAnnotations }) {
   const canvasRef = useRef(null)
   const mediaRef = useRef(null)
   const [drawing, setDrawing] = useState(null)
-  const [hoveredBox, setHoveredBox] = useState(null)
   const [scale, setScale] = useState(1)
   const [offset, setOffset] = useState({ x: 0, y: 0 })
 
@@ -346,12 +346,12 @@ function AnnotationCanvas({ file, activeLabel, labels, onUpdateAnnotations }) {
 
     file.annotations.forEach((ann, idx) => {
       const lbl = getLabel(ann.label)
-      const x = ann.x * scale + offset.x
-      const y = ann.y * scale + offset.y
-      const w = ann.w * scale
-      const h = ann.h * scale
+      const x = ann.x
+      const y = ann.y
+      const w = ann.w
+      const h = ann.h
       ctx.strokeStyle = lbl.color
-      ctx.lineWidth = hoveredBox === idx ? 2.5 : 1.5
+      ctx.lineWidth = 1.5
       ctx.strokeRect(x, y, w, h)
       ctx.fillStyle = lbl.color + '22'
       ctx.fillRect(x, y, w, h)
@@ -376,19 +376,16 @@ function AnnotationCanvas({ file, activeLabel, labels, onUpdateAnnotations }) {
       ctx.fillStyle = lbl.color + '18'
       ctx.fillRect(x, y, w, h)
     }
-  }, [file, drawing, hoveredBox, activeLabel, scale, offset, labels])
+  }, [file, drawing, activeLabel, scale, offset, labels])
 
   useEffect(() => { render() }, [render])
 
+  // 返回 CSS 坐标（相对于 Canvas 左上角）
   const canvasXY = (e) => {
-    const canvas = canvasRef.current
-    const rect = canvas.getBoundingClientRect()
-    // 获取 CSS 显示尺寸与 Canvas 内部尺寸的比例
-    const cssToCanvasX = canvas.width / rect.width
-    const cssToCanvasY = canvas.height / rect.height
+    const rect = canvasRef.current.getBoundingClientRect()
     return {
-      x: (e.clientX - rect.left) * cssToCanvasX,
-      y: (e.clientY - rect.top) * cssToCanvasY,
+      x: e.clientX - rect.left,
+      y: e.clientY - rect.top,
     }
   }
 
@@ -402,35 +399,27 @@ function AnnotationCanvas({ file, activeLabel, labels, onUpdateAnnotations }) {
     if (drawing) {
       setDrawing((d) => ({ ...d, x1: x, y1: y }))
     }
-    const hovered = file.annotations.findIndex((ann) => {
-      return x >= ann.x && x <= ann.x + ann.w && y >= ann.y && y <= ann.y + ann.h
-    })
-    setHoveredBox(hovered >= 0 ? hovered : null)
   }
 
   const onMouseUp = (e) => {
     if (!drawing) return
     const { x, y } = canvasXY(e)
-    const w = Math.abs(x - drawing.x0)
-    const h = Math.abs(y - drawing.y0)
+    const canvasX = x
+    const canvasY = y
+    const w = Math.abs(canvasX - drawing.x0)
+    const h = Math.abs(canvasY - drawing.y0)
     if (w > 8 && h > 8) {
       const newAnn = {
         id: uuid(),
         label: activeLabel,
-        x: (Math.min(drawing.x0, x) - offset.x) / scale,
-        y: (Math.min(drawing.y0, y) - offset.y) / scale,
-        w: w / scale,
-        h: h / scale,
+        x: Math.min(drawing.x0, canvasX),
+        y: Math.min(drawing.y0, canvasY),
+        w: w,
+        h: h,
       }
       onUpdateAnnotations([...file.annotations, newAnn])
     }
     setDrawing(null)
-  }
-
-  const deleteHovered = () => {
-    if (hoveredBox === null) return
-    onUpdateAnnotations(file.annotations.filter((_, i) => i !== hoveredBox))
-    setHoveredBox(null)
   }
 
   const onMediaLoad = (e) => {
@@ -440,11 +429,15 @@ function AnnotationCanvas({ file, activeLabel, labels, onUpdateAnnotations }) {
     const mW = media.videoWidth || media.naturalWidth
     const mH = media.videoHeight || media.naturalHeight
     const parentW = canvas.parentElement?.clientWidth || 800
-    const maxW = parentW - 4
-    const maxH = 600  // 增加最大高度到600
-    const s = Math.min(maxW / mW, maxH / mH, 1)
+    const parentH = canvas.parentElement?.clientHeight || 600
+    const maxW = parentW
+    const maxH = parentH
+    const s = Math.min(maxW / mW, maxH / mH)
     canvas.width = Math.round(mW * s)
     canvas.height = Math.round(mH * s)
+    // 同步设置 CSS 尺寸，使 rect.width === canvas.width
+    canvas.style.width = canvas.width + 'px'
+    canvas.style.height = canvas.height + 'px'
     setScale(s)
     setOffset({ x: 0, y: 0 })
     file.naturalW = mW
@@ -453,7 +446,7 @@ function AnnotationCanvas({ file, activeLabel, labels, onUpdateAnnotations }) {
   }
 
   return (
-    <div>
+    <div style={{ width: '100%', height: '100%', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
       {file.type === 'video' ? (
         <video ref={mediaRef} src={file.url} onLoadedMetadata={onMediaLoad} style={{ display: 'none' }} muted />
       ) : (
@@ -470,34 +463,9 @@ function AnnotationCanvas({ file, activeLabel, labels, onUpdateAnnotations }) {
           border: '1px solid var(--color-border)',
           borderRadius: 12,
           display: 'block',
-          width: '100%',
-          maxHeight: '70vh',
-          objectFit: 'contain',
           background: '#000',
         }}
       />
-
-      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: 12 }}>
-        <span style={{ fontSize: 12, color: 'var(--color-text-muted)' }}>
-          {file.annotations.length} 个标注框
-        </span>
-        {hoveredBox !== null && (
-          <button
-            onClick={deleteHovered}
-            style={{
-              padding: '6px 14px',
-              borderRadius: 6,
-              border: '1px solid var(--color-accent-red)',
-              background: 'rgba(239, 68, 68, 0.1)',
-              color: 'var(--color-accent-red)',
-              fontSize: 12,
-              cursor: 'pointer',
-            }}
-          >
-            删除标注
-          </button>
-        )}
-      </div>
     </div>
   )
 }
@@ -631,9 +599,9 @@ export default function AnnotationPlatform() {
   }
 
   return (
-    <div style={{ padding: '0' }}>
+    <div style={{ padding: 0, height: '100%', display: 'flex', flexDirection: 'column', minHeight: 0, overflow: 'hidden' }}>
       {/* Header */}
-      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 24 }}>
+      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 16, flexShrink: 0 }}>
         <div>
           <h2 style={{ margin: 0, fontSize: 20, fontWeight: 600 }}>数据标注平台</h2>
           <p style={{ margin: '4px 0 0', fontSize: 13, color: 'var(--color-text-muted)' }}>
@@ -672,13 +640,14 @@ export default function AnnotationPlatform() {
       </div>
       {uploadStatus && (
         <div style={{
-          marginTop: 12,
+          marginBottom: 12,
           padding: '8px 12px',
           borderRadius: 8,
           background: uploadStatus.success ? 'rgba(16, 185, 129, 0.1)' : 'rgba(239, 68, 68, 0.1)',
           border: `1px solid ${uploadStatus.success ? '#10b981' : '#ef4444'}`,
           color: uploadStatus.success ? '#10b981' : '#ef4444',
           fontSize: 13,
+          flexShrink: 0,
         }}>
           {uploadStatus.success
             ? `✓ 上传成功! 数据集: ${uploadStatus.dataset?.id}`
@@ -687,7 +656,7 @@ export default function AnnotationPlatform() {
       )}
 
       {/* Stats */}
-      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: 16, marginBottom: 24 }}>
+      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: 16, marginBottom: 16, flexShrink: 0 }}>
         <div style={styles.statCard}>
           <div style={styles.statCardGlow} />
           <p style={{ margin: 0, fontSize: 11, color: 'var(--color-text-muted)', textTransform: 'uppercase', letterSpacing: '1px' }}>文件数量</p>
@@ -711,29 +680,31 @@ export default function AnnotationPlatform() {
       </div>
 
       {/* Workspace */}
-      <div style={{ display: 'grid', gridTemplateColumns: '240px 1fr 200px', gap: 20 }}>
+      <div style={{ display: 'grid', gridTemplateColumns: '360px minmax(0, 1fr) 300px', gap: 20, height: 'calc(100vh - 380px)', overflow: 'hidden' }}>
         {/* Left */}
-        <div style={styles.card}>
-          <p style={{ margin: '0 0 12px', fontSize: 11, color: 'var(--color-text-muted)', textTransform: 'uppercase', letterSpacing: '1px' }}>
+        <div style={{ ...styles.card, display: 'flex', flexDirection: 'column', height: '100%' }}>
+          <p style={{ margin: '0 0 12px', fontSize: 11, color: 'var(--color-text-muted)', textTransform: 'uppercase', letterSpacing: '1px', flexShrink: 0 }}>
             文件列表
           </p>
-          <UploadZone onFiles={addFiles} />
-          <div style={{ marginTop: 12 }}>
+          <UploadZone onFiles={addFiles} style={{ flexShrink: 0 }} />
+          <div style={{ marginTop: 12, flex: 1, overflowY: 'auto', minHeight: 0 }}>
             <FileList files={files} selected={selected} onSelect={setSelected} onDelete={deleteFile} onClear={clearAll} />
           </div>
         </div>
 
         {/* Center */}
-        <div style={styles.card}>
+        <div style={{ ...styles.card, display: 'flex', flexDirection: 'column', height: '100%', padding: 12 }}>
           {selectedFile ? (
-            <AnnotationCanvas
-              file={selectedFile}
-              activeLabel={activeLabel}
-              labels={labels}
-              onUpdateAnnotations={(anns) => updateAnnotations(selected, anns)}
-            />
+            <div style={{ flex: 1, display: 'flex', overflow: 'auto', minHeight: 0 }}>
+              <AnnotationCanvas
+                file={selectedFile}
+                activeLabel={activeLabel}
+                labels={labels}
+                onUpdateAnnotations={(anns) => updateAnnotations(selected, anns)}
+              />
+            </div>
           ) : (
-            <div style={{ minHeight: 400, display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+            <div style={{ flex: 1, display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
               <div style={{ textAlign: 'center' }}>
                 <div style={{ fontSize: 48, marginBottom: 16, opacity: 0.3 }}>◐</div>
                 <p style={{ color: 'var(--color-text-muted)', fontSize: 14 }}>请选择文件开始标注</p>
@@ -743,10 +714,10 @@ export default function AnnotationPlatform() {
         </div>
 
         {/* Right */}
-        <div style={styles.card}>
+        <div style={{ ...styles.card, display: 'flex', flexDirection: 'column', height: '100%' }}>
           <LabelPicker labels={labels} active={activeLabel} onChange={setActiveLabel} />
           {selectedFile && selectedFile.annotations.length > 0 && (
-            <div style={{ marginTop: 20, borderTop: '1px solid var(--color-border)', paddingTop: 16 }}>
+            <div style={{ marginTop: 16, borderTop: '1px solid var(--color-border)', paddingTop: 12, flexShrink: 0 }}>
               <p style={{ margin: '0 0 10px', fontSize: 11, color: 'var(--color-text-muted)', textTransform: 'uppercase', letterSpacing: '1px' }}>
                 标注列表
               </p>
@@ -767,7 +738,7 @@ export default function AnnotationPlatform() {
               })}
             </div>
           )}
-          <div style={{ marginTop: 20, borderTop: '1px solid var(--color-border)', paddingTop: 16 }}>
+          <div style={{ marginTop: 16, borderTop: '1px solid var(--color-border)', paddingTop: 12, flexShrink: 0 }}>
             <p style={{ margin: '0 0 8px', fontSize: 11, color: 'var(--color-text-muted)', textTransform: 'uppercase', letterSpacing: '1px' }}>
               操作说明
             </p>
@@ -778,7 +749,7 @@ export default function AnnotationPlatform() {
             </p>
           </div>
           {/* 类别管理 */}
-          <div style={{ marginTop: 20, borderTop: '1px solid var(--color-border)', paddingTop: 16 }}>
+          <div style={{ marginTop: 16, borderTop: '1px solid var(--color-border)', paddingTop: 12, flexShrink: 0 }}>
             <p style={{ margin: '0 0 8px', fontSize: 11, color: 'var(--color-text-muted)', textTransform: 'uppercase', letterSpacing: '1px' }}>
               类别管理
             </p>

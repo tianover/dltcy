@@ -1,51 +1,97 @@
 # CLAUDE.md
 
-This file provides guidance to Claude Code (claude.ai/code) when working with this repository.
+This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
 
 ## 项目概述
 
-通用视频目标检测系统 — 使用 YOLOv8 进行视频流目标检测的计算机视觉应用。系统包含：
+通用视频目标检测系统 — 基于 YOLO (Ultralytics) 的计算机视觉应用，包含：
 
-- **训练后端** (`training_pipeline.py`) — FastAPI + Celery + Redis 用于微调 YOLOv8 模型
-- **检测后端** (`live_detection.py`) — FastAPI + WebSocket 服务器用于实时视频流推理
-- **前端** (`src/`) — React 18 + Vite 5 用于数据标注和实时监控
-- **数据库** — SQLite 存储于 `./data/teatheft.db`
-- **存储** — MinIO (可选) 用于模型文件存储
+- **训练后端** (`training_pipeline.py`) — FastAPI + Celery + Redis 用于微调 YOLO 模型
+- **检测后端** (`live_detection.py`) — FastAPI + WebSocket 用于实时视频流推理
+- **前端** (`src/`) — React 18 + Vite 5，单页应用含5个Tab
+- **数据库** — PostgreSQL (`docker-compose`) / SQLite（开发环境 `./data/teatheft.db`）
+- **对象存储** — MinIO (可选) 用于模型文件存储
 
-## 命令
+## 常用命令
 
 ```bash
-# 开发环境
-npm run dev          # 前端 (端口 3000)
+# 开发环境（需同时运行前后端）
+npm run dev                                        # 前端 (端口 3000，Vite proxy 会转发 /api → 8000, /detection → 8001)
 uvicorn live_detection:app --host 0.0.0.0 --port 8001 --reload  # 检测 API
-uvicorn training_pipeline:app --host 0.0.0.0 --port 8000 --reload    # 训练 API
+uvicorn training_pipeline:app --host 0.0.0.0 --port 8000 --reload  # 训练 API
+celery -A training_pipeline.celery_app worker --loglevel=info --concurrency=1  # Celery Worker
 
-# 构建
-npm run build        # 前端打包
-npm run preview   # 预览打包结果
+# 生产构建
+npm run build   # 前端打包到 dist/
+npm run preview # 预览打包结果
+
+# Docker 部署
+docker compose build                    # 构建所有镜像
+docker compose up -d                    # 启动所有服务
+docker compose logs -f                  # 查看日志
+docker compose down                     # 停止服务
 ```
 
 ## 架构
 
-### 后端通信
-- **检测 API (8001)**: WebSocket 实时推送检测帧 base64 编码；REST API 管理摄像头和事件
-- **训练 API (8000)**: Celery 异步任务；MinIO 存储模型文件
+### Vite 代理配置 (`vite.config.js`)
+- `/api/*` → `http://localhost:8000` (训练 API，路径重写去除 /api 前缀)
+- `/detection/*` → `http://localhost:8001` (检测 API，路径重写去除 /detection 前缀，**WebSocket 已启用**)
 
-### 数据库表
-- `categories`: 检测类别定义 (id, sort_order)
-- `cameras`: 摄像头配置 (id, name, stream_url, model_path, status)
-- `detections`: 检测记录 (id, camera_id, label, confidence, bbox, timestamp)
-- `alerts`: 报警记录 (id, camera_id, label, confidence, timestamp)
+### 后端职责
+- **检测 API (8001)**: 摄像头管理、报警历史、离线视频/图片分析；`/ws/{camera_id}` WebSocket 推送 base64 编码检测帧
+- **训练 API (8000)**: 数据集上传与管理、Celery 异步训练任务、模型下载
 
-### 运行时状态
-- 摄像头通过 WebSocket 连接时加载 YOLOv8 模型
-- 内存中缓存检测结果，周期性写入数据库
-- 报警带冷却机制 (10秒间隔)
+### 数据库表 (SQLite)
+- `cameras`: 摄像头配置 (camera_id, url, model_path)
+- `alerts`: 报警记录 (id, camera_id, label, confidence, timestamp, bbox, image_path)
+- `categories`: 检测类别 (id, name, color, sort_order)
+- `datasets`: 数据集元数据
+- `trained_models`: 训练记录
 
-## 类别标签
+### 标注导出格式
+YOLO 文本格式: `类别索引 x_center y_center width height` (归一化坐标，0-1)
 
-| 标签 | 描述 |
-|-----|-------------|
-| object | 目标对象 |
+### 前端 Tab 路由 (`App.jsx`)
+| Tab | 组件 | 路由含义 |
+|-----|------|---------|
+| 数据标注 | `AnnotationPlatform` | `/` |
+| 模型训练 | `TrainingPlatform` | `/training` |
+| 实时监控 | `LiveDetectionDashboard` | `/detection` |
+| 离线分析 | `OfflineAnalysis` | `/offline` |
+| 报警检索 | `AlertHistory` | `/alerts` |
 
-详细操作手册见 `./docs/README.md`
+### 运行时行为
+- YOLO 模型按 `model_path` 懒加载缓存于内存
+- 报警冷却间隔 10 秒，同一摄像头连续报警最短间隔
+- 帧采样间隔 `FRAME_SKIP=3`，每隔3帧检测一次
+- 摄像头通过 WebSocket 连接时加载模型，断开时释放
+
+## Docker 部署
+
+### 服务架构
+
+| 服务 | 镜像/构建 | 端口 | 说明 |
+|------|-----------|------|------|
+| `postgres` | postgres:16-alpine | 5432 | PostgreSQL 数据库 |
+| `redis` | redis:7-alpine | 6379 | Celery broker |
+| `minio` | minio/minio | 9000, 9001 | S3 对象存储 |
+| `training-api` | `Dockerfile.backend` | 8000 | 训练后端 FastAPI |
+| `celery-worker` | `Dockerfile.backend` | - | Celery 异步训练 |
+| `detection-api` | `Dockerfile.backend` | 8001 | 检测后端 FastAPI |
+| `frontend` | `Dockerfile.frontend` | 3000 | React + nginx |
+
+### 关键文件
+
+| 文件 | 作用 |
+|------|------|
+| `Dockerfile.backend` | Python 后端镜像构建（python:3.11-slim + ffmpeg + OpenCV） |
+| `Dockerfile.frontend` | 多阶段构建：Node 18 构建 + nginx:alpine 托管 |
+| `nginx.conf` | 前端 nginx 配置：React Router + /api/ 和 /detection/ 反向代理 + WebSocket |
+| `docker-compose.yml` | 所有服务编排，GPU 支持已配置 |
+| `.dockerignore` | 构建时排除 node_modules、__pycache__、*.pt 等 |
+| `live_detection.py` | 检测后端：WebSocket 流处理、OpenCV 帧读取、YOLO 推理 |
+| `training_pipeline.py` | 训练后端：数据集管理、Celery 任务、MinIO 上传 |
+| `auth_middleware.py` | 训练 API 的认证中间件 |
+| `src/App.jsx` | 前端根组件，Tab 导航，健康状态轮询 |
+| `src/components/` | 5个主要功能组件 |

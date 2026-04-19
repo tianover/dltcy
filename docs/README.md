@@ -2,7 +2,7 @@
 
 ## 系统概述
 
-本系统是一套基于 YOLOv8 的通用视频目标检测系统，支持数据标注和实时监控。适用于各种视频检测场景。
+本系统是一套基于 YOLO v11 的通用视频目标检测系统，支持数据标注和实时监控。适用于各种视频检测场景。
 
 ---
 
@@ -143,8 +143,10 @@ http://192.168.1.64:8080/video
 
 | 方法 | 路径 | 说明 |
 |------|------|------|
+| GET | /health | 健康检查 |
 | POST | /datasets/upload | 上传数据集 |
 | GET | /datasets | 列出数据集 |
+| DELETE | /datasets/{id} | 删除数据集 |
 | POST | /train | 启动训练 |
 | GET | /train/{task_id} | 查询训练状态 |
 | GET | /models | 列出模型 |
@@ -154,11 +156,12 @@ http://192.168.1.64:8080/video
 
 | 方法 | 路径 | 说明 |
 |------|------|------|
+| GET | /health | 健康检查 |
 | POST | /cameras | 注册摄像头 |
-| DELETE | /cameras/{id} | 删除摄像头 |
+| DELETE | /cameras/{camera_id} | 删除摄像头 |
 | GET | /cameras | 列出摄像头 |
-| GET | /cameras/{id}/events | 检测事件 |
-| WS | /ws/{camera_id} | 实时画面 |
+| GET | /cameras/{camera_id}/events | 检测事件 |
+| WS | /ws/{camera_id} | 实时画面 WebSocket |
 
 ### 4.3 WebSocket 消息格式
 
@@ -228,5 +231,5 @@ npm run dev
 
 ---
 
-*文档版本: v1.0*
-*最后更新: 2026-04-15*
+*文档版本: v1.1*
+*最后更新: 2026-04-19*

@@ -8,11 +8,11 @@ import { useState, useEffect, useRef } from 'react'
 const TRAINING_API = '/api'
 
 const MODEL_SIZES = [
-  { value: 'yolov8n', label: 'YOLOv8 Nano', desc: '默认，最快', vram: 2.3 },
-  { value: 'yolov8s', label: 'YOLOv8 Small', desc: '较快', vram: 5.9 },
-  { value: 'yolov8m', label: 'YOLOv8 Medium', desc: '中等', vram: 13.7 },
-  { value: 'yolov8l', label: 'YOLOv8 Large', desc: '较慢', vram: 22.7 },
-  { value: 'yolov8x', label: 'YOLOv8 X-Large', desc: '最慢，精度最高', vram: 34.8 },
+  { value: 'yolo11n', label: 'YOLO11 Nano', desc: '默认，最快', vram: 2.0 },
+  { value: 'yolo11s', label: 'YOLO11 Small', desc: '较快', vram: 5.0 },
+  { value: 'yolo11m', label: 'YOLO11 Medium', desc: '中等', vram: 12.0 },
+  { value: 'yolo11l', label: 'YOLO11 Large', desc: '较慢', vram: 20.0 },
+  { value: 'yolo11x', label: 'YOLO11 XLarge', desc: '最慢，精度最高', vram: 30.0 },
 ]
 
 const IMG_SIZES = [
@@ -112,7 +112,7 @@ export default function TrainingPlatform() {
   const [showUpload, setShowUpload] = useState(false) // 展开/收起上传区域
 
   // 训练参数
-  const [modelSize, setModelSize] = useState('yolov8n')
+  const [modelSize, setModelSize] = useState('yolo11n')
   const [epochs, setEpochs] = useState(50)
   const [imgsz, setImgsz] = useState(640)
   const [batch, setBatch] = useState(16)
