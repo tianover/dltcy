@@ -73,6 +73,18 @@ MAX_ALERTS = 10000
 _DATA_ROOT = Path(os.getenv("DATA_ROOT", "./data"))
 DEFAULT_MODEL_PATH = str(_DATA_ROOT / "models" / "original" / "yolo11n.pt")
 
+# YOLO11 原始80类名称（用于双模型方案）
+ORIGINAL_CLASSES = [
+    'person', 'bicycle', 'car', 'motorcycle', 'airplane', 'bus', 'train', 'truck', 'boat', 'traffic light',
+    'fire hydrant', 'stop sign', 'parking meter', 'bench', 'bird', 'cat', 'dog', 'horse', 'sheep', 'cow',
+    'elephant', 'bear', 'zebra', 'giraffe', 'backpack', 'umbrella', 'handbag', 'tie', 'suitcase', 'frisbee',
+    'skis', 'snowboard', 'sports ball', 'kite', 'baseball bat', 'baseball glove', 'skateboard', 'surfboard', 'tennis racket', 'bottle',
+    'wine glass', 'cup', 'fork', 'knife', 'spoon', 'bowl', 'banana', 'apple', 'sandwich', 'orange',
+    'broccoli', 'carrot', 'hot dog', 'pizza', 'donut', 'cake', 'chair', 'couch', 'potted plant', 'bed',
+    'dining table', 'toilet', 'tv', 'laptop', 'mouse', 'remote', 'keyboard', 'cell phone', 'microwave', 'oven',
+    'toaster', 'sink', 'refrigerator', 'book', 'clock', 'vase', 'scissors', 'teddy bear', 'hair drier', 'toothbrush'
+]
+
 # ==================== FastAPI应用初始化 ====================
 
 app = FastAPI(
@@ -286,9 +298,17 @@ def get_model(model_path: str = None):
     if model_path is None:
         model_path = os.getenv("MODEL_PATH", str(DEFAULT_MODEL_PATH))
 
-    # 如果传入的只是文件名（非完整路径），则使用预训练模型目录
-    if model_path and not os.path.isabs(model_path) and '/' not in model_path and '\\' not in model_path:
-        model_path = str(_DATA_ROOT / "models" / "original" / model_path)
+    # 路径转换逻辑：
+    # 1. 绝对路径保持不变
+    # 2. 相对路径 "runs/detect/" 开头的是训练模型路径，相对于项目根目录
+    # 3. 只有文件名（如 "yolo11n.pt"）的才是预训练模型，转换到 data/models/original/
+    if model_path and not os.path.isabs(model_path):
+        if model_path.startswith('runs/'):
+            # 训练模型路径，保持不变（相对于项目根目录）
+            pass
+        elif '/' not in model_path and '\\' not in model_path:
+            # 预训练模型文件名，转换到 data/models/original/
+            model_path = str(_DATA_ROOT / "models" / "original" / model_path)
 
     # 已加载则直接返回
     if model_path in models:
@@ -427,32 +447,69 @@ def detect_objects(frame: np.ndarray, model_path: str = None) -> list:
         - confidence: 置信度
         - bbox: 边界框坐标 [x1,y1,x2,y2]
     """
-    # 获取模型
-    m = get_model(model_path)
-    if m is None:
+    # 获取主模型（用户训练的模型）
+    main_model = get_model(model_path)
+    if main_model is None:
         return []  # 无模型时返回空结果
 
-    # 执行推理
-    # imgsz: 输入图像尺寸
-    # conf: 置信度阈值
-    # verbose: 是否输出详细信息
-    results = m(frame, imgsz=INFER_SIZE, conf=0.5, verbose=False)
     detections = []
 
-    # 解析检测结果
-    for r in results:
-        boxes = r.boxes
-        for i in range(len(boxes)):
-            box = boxes[i]
-            cls_id = int(box.cls[0])           # 类别索引
-            conf = float(box.conf[0])          # 置信度
-            xyxy = box.xyxy[0].tolist()         # 边界框坐标
+    # 判断是否是自定义模型（runs/detect/ 路径）
+    is_custom_model = model_path and model_path.startswith('runs/')
 
-            detections.append({
-                "label": LABELS[cls_id] if cls_id < len(LABELS) else "unknown",
-                "confidence": conf,
-                "bbox": xyxy,
-            })
+    # 如果是自定义模型，且全量识别开启（MERGE_DEFAULT_LABELS=True），则同时使用原版模型检测原80类
+    if is_custom_model and MERGE_DEFAULT_LABELS:
+        # 获取原版 YOLO11n 模型
+        original_model_path = str(_DATA_ROOT / "models" / "original" / "yolo11n.pt")
+        original_model = get_model(original_model_path)
+
+        if original_model is not None:
+            # 用原版模型检测（置信度阈值稍低以检测更多物体）
+            results_orig = original_model(frame, imgsz=INFER_SIZE, conf=0.3, verbose=False)
+            for r in results_orig:
+                boxes = r.boxes
+                for i in range(len(boxes)):
+                    box = boxes[i]
+                    cls_id = int(box.cls[0])       # 原版模型类别 0-79
+                    conf = float(box.conf[0])
+                    xyxy = box.xyxy[0].tolist()
+                    detections.append({
+                        "label": ORIGINAL_CLASSES[cls_id],  # 原80类名称
+                        "confidence": conf,
+                        "bbox": xyxy,
+                    })
+
+        # 获取用户自定义模型的检测结果
+        results_main = main_model(frame, imgsz=INFER_SIZE, conf=0.3, verbose=False)
+        for r in results_main:
+            boxes = r.boxes
+            for i in range(len(boxes)):
+                box = boxes[i]
+                cls_id = int(box.cls[0])         # 用户模型类别 0, 1, 2...
+                conf = float(box.conf[0])
+                xyxy = box.xyxy[0].tolist()
+                # 使用模型的 names 获取类别名称，如果没有则使用 "user_obj_{cls_id}"
+                label = main_model.names.get(cls_id, f"user_obj_{cls_id}")
+                detections.append({
+                    "label": label,
+                    "confidence": conf,
+                    "bbox": xyxy,
+                })
+    else:
+        # 使用原版模型检测
+        results = main_model(frame, imgsz=INFER_SIZE, conf=0.5, verbose=False)
+        for r in results:
+            boxes = r.boxes
+            for i in range(len(boxes)):
+                box = boxes[i]
+                cls_id = int(box.cls[0])
+                conf = float(box.conf[0])
+                xyxy = box.xyxy[0].tolist()
+                detections.append({
+                    "label": ORIGINAL_CLASSES[cls_id] if cls_id < len(ORIGINAL_CLASSES) else "unknown",
+                    "confidence": conf,
+                    "bbox": xyxy,
+                })
 
     return detections
 

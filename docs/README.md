@@ -220,6 +220,30 @@ npm run dev
 
 点击摄像头卡片右上角的 × 按钮，或刷新页面。
 
+### Q6: 训练任务状态很快显示完成但没有生成模型文件？
+
+可能原因:
+1. **依赖版本不兼容**: ultralytics 版本与预训练模型不匹配，升级到 8.3.0+:
+   ```bash
+   pip install "ultralytics>=8.3.0"
+   ```
+2. **缺少 polars 模块**: 安装缺失的依赖:
+   ```bash
+   pip install polars ultralytics-thop
+   ```
+3. **Celery worker 未重启**: 升级依赖后需重启:
+   ```bash
+   pkill -f "celery.*worker"
+   celery -A training_pipeline.celery_app worker --loglevel=info --concurrency=1
+   ```
+
+### Q7: 数据集标注被忽略？
+
+检查标注文件 (YOLO txt) 坐标是否超出 [0,1] 范围。训练日志中会有类似警告:
+```
+ignoring corrupt image/label: non-normalized or out of bounds coordinates [1.014583]
+```
+
 ---
 
 ## 技术支持

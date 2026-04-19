@@ -297,8 +297,11 @@ async def upload_dataset(
         with dest.open("wb") as fh:
             fh.write(await f.read())
 
-    # 生成YAML配置文件
+    # 生成YAML配置文件（包含80原始类 + 用户类）
     _write_yaml(ds_path, dataset_id)
+
+    # 转换标注文件的类别索引（0,1,2 -> 80,81,82）
+    _convert_label_indices(ds_path)
 
     # 创建验证集（从训练集划分10%）
     _split_validation(ds_path)
@@ -352,24 +355,47 @@ def delete_dataset(dataset_id: str):
     return {"message": f"数据集 {dataset_id} 已删除"}
 
 
+# YOLO11 原始80类（用于保留预训练知识）
+YOLO_ORIGINAL_CLASSES = {
+    0: 'person', 1: 'bicycle', 2: 'car', 3: 'motorcycle', 4: 'airplane',
+    5: 'bus', 6: 'train', 7: 'truck', 8: 'boat', 9: 'traffic light',
+    10: 'fire hydrant', 11: 'stop sign', 12: 'parking meter', 13: 'bench', 14: 'bird',
+    15: 'cat', 16: 'dog', 17: 'horse', 18: 'sheep', 19: 'cow',
+    20: 'elephant', 21: 'bear', 22: 'zebra', 23: 'giraffe', 24: 'backpack',
+    25: 'umbrella', 26: 'handbag', 27: 'tie', 28: 'suitcase', 29: 'frisbee',
+    30: 'skis', 31: 'snowboard', 32: 'sports ball', 33: 'kite', 34: 'baseball bat',
+    35: 'baseball glove', 36: 'skateboard', 37: 'surfboard', 38: 'tennis racket', 39: 'bottle',
+    40: 'wine glass', 41: 'cup', 42: 'fork', 43: 'knife', 44: 'spoon',
+    45: 'bowl', 46: 'banana', 47: 'apple', 48: 'sandwich', 49: 'orange',
+    50: 'broccoli', 51: 'carrot', 52: 'hot dog', 53: 'pizza', 54: 'donut',
+    55: 'cake', 56: 'chair', 57: 'couch', 58: 'potted plant', 59: 'bed',
+    60: 'dining table', 61: 'toilet', 62: 'tv', 63: 'laptop', 64: 'mouse',
+    65: 'remote', 66: 'keyboard', 67: 'cell phone', 68: 'microwave', 69: 'oven',
+    70: 'toaster', 71: 'sink', 72: 'refrigerator', 73: 'book', 74: 'clock',
+    75: 'vase', 76: 'scissors', 77: 'teddy bear', 78: 'hair drier', 79: 'toothbrush'
+}
+NUM_ORIGINAL_CLASSES = 80
+
+
 def _write_yaml(ds_path: Path, dataset_id: str):
     """
-    生成YOLO数据集配置文件
+    生成YOLO数据集配置文件（保留预训练模型的80类 + 用户自定义类）
 
     Args:
         ds_path: 数据集路径
         dataset_id: 数据集ID
     """
     labels = get_labels()
-    names_dict = {i: label for i, label in enumerate(labels)}
+    # 用户标注的类别从 index 80 开始（保留原始80类）
+    names_dict = {**YOLO_ORIGINAL_CLASSES, **{i + NUM_ORIGINAL_CLASSES: label for i, label in enumerate(labels)}}
     ds_path_abs = ds_path.resolve()
     yaml_content = f"""
-# YOLO数据集配置
+# YOLO数据集配置（80原始类 + {len(labels)}个用户自定义类）
 path: {ds_path_abs}
 train: images/train
 val: images/val
 
-nc: {len(labels)}  # 类别数量
+nc: {NUM_ORIGINAL_CLASSES + len(labels)}  # 类别数量（80原始类 + 用户类）
 names:  # 类别名称
   {names_dict}
 """.strip()
@@ -400,6 +426,143 @@ def _split_validation(ds_path: Path):
             lbl = ds_path / "labels" / "train" / img.with_suffix(".txt").name
             if lbl.exists():
                 shutil.copy(lbl, val_lbl / lbl.name)
+
+
+def _convert_label_indices(ds_path: Path):
+    """
+    将标注文件的类别索引从 0,1,2... 转换为 80,81,82...
+    （因为前80个类别预留给YOLO原始类）
+
+    Args:
+        ds_path: 数据集路径
+    """
+    label_dirs = [
+        ds_path / "labels" / "train",
+        ds_path / "labels" / "val",
+    ]
+
+    for lbl_dir in label_dirs:
+        if not lbl_dir.exists():
+            continue
+        for lbl_file in lbl_dir.glob("*.txt"):
+            try:
+                lines = lbl_file.read_text().strip().split('\n')
+                converted_lines = []
+                for line in lines:
+                    if not line.strip():
+                        continue
+                    parts = line.split()
+                    if len(parts) >= 5:
+                        # 第一个数字是类别索引，加上80
+                        class_idx = int(parts[0]) + NUM_ORIGINAL_CLASSES
+                        parts[0] = str(class_idx)
+                        converted_lines.append(' '.join(parts))
+                    else:
+                        converted_lines.append(line)
+                lbl_file.write_text('\n'.join(converted_lines) + '\n')
+            except Exception as e:
+                print(f"转换标注文件失败 {lbl_file}: {e}")
+
+
+def _modify_model_for_new_classes(model, num_new_classes: int):
+    """
+    修改YOLO11模型的检测头，支持新增类别，同时保留原80类的检测能力
+
+    Args:
+        model: 原始YOLO模型（80类）
+        num_new_classes: 新增类别数量
+
+    Returns:
+        修改后的模型（支持80+num_new_classes类）
+    """
+    import torch
+    import torch.nn as nn
+
+    if isinstance(model, YOLO):
+        model_obj = model.model
+    else:
+        model_obj = model
+
+    num_original_classes = 80
+    num_total_classes = num_original_classes + num_new_classes
+
+    # YOLO11 检测头结构: model.model[23] (Detect)
+    # cv2: bbox + objectness 输出
+    # cv3: class predictions 输出
+    # 每个检测尺度 (cv3[i]) 有3个输出分支:
+    #   - cv3[i][0]: 1x1 conv 输出 num_classes
+    #   - cv3[i][1]: 3x3 dwconv + 1x1 conv 输出 num_classes
+    #   - cv3[i][2]: 1x1 conv 输出 num_classes
+
+    detect_head = model_obj.model[23]  # YOLO11 的检测头
+
+    print(f"修改YOLO11检测头: {num_original_classes}类 -> {num_total_classes}类")
+
+    modified_count = 0
+    # 遍历 cv3 的每个检测尺度
+    for scale_idx in range(3):
+        cv3_scale = detect_head.cv3[scale_idx]
+
+        # cv3[scale_idx][0][1] 是 class 预测的 1x1 conv (输入64, 输出80)
+        # cv3[scale_idx][1][1] 是 class 预测的 1x1 conv (输入80, 输出80)
+        # cv3[scale_idx][2]   是 class 预测的 1x1 conv (输入80, 输出80)
+
+        # 修改第一个 1x1 conv: Conv2d(64, 80) -> Conv2d(64, num_total_classes)
+        old_conv1 = cv3_scale[0][1].conv
+        new_conv1 = nn.Conv2d(old_conv1.in_channels, num_total_classes,
+                            kernel_size=old_conv1.kernel_size, stride=old_conv1.stride,
+                            padding=old_conv1.padding, bias=old_conv1.bias is not None)
+        with torch.no_grad():
+            # 复制原80类的权重
+            new_conv1.weight[:, :80, :, :] = old_conv1.weight
+            if new_conv1.bias is not None and old_conv1.bias is not None:
+                new_conv1.bias[:80] = old_conv1.bias
+            # 新类别从 class 15 (cat) 复制权重初始化
+            for i in range(num_new_classes):
+                src_idx = 15 + (i % 65)  # 从 cat (15) 开始复制
+                if src_idx < 80:
+                    new_conv1.weight[:, 80+i, :, :] = old_conv1.weight[:, src_idx, :, :]
+        cv3_scale[0][1].conv = new_conv1
+        cv3_scale[0][1].bn = nn.BatchNorm2d(num_total_classes)
+        modified_count += 1
+
+        # 修改第二个 1x1 conv: Conv2d(80, 80) -> Conv2d(80, num_total_classes)
+        old_conv2 = cv3_scale[1][1].conv
+        new_conv2 = nn.Conv2d(old_conv2.in_channels, num_total_classes,
+                            kernel_size=old_conv2.kernel_size, stride=old_conv2.stride,
+                            padding=old_conv2.padding, bias=old_conv2.bias is not None)
+        with torch.no_grad():
+            new_conv2.weight[:, :80, :, :] = old_conv2.weight
+            if new_conv2.bias is not None and old_conv2.bias is not None:
+                new_conv2.bias[:80] = old_conv2.bias
+            for i in range(num_new_classes):
+                src_idx = 15 + (i % 65)
+                if src_idx < 80:
+                    new_conv2.weight[:, 80+i, :, :] = old_conv2.weight[:, src_idx, :, :]
+        cv3_scale[1][1].conv = new_conv2
+        cv3_scale[1][1].bn = nn.BatchNorm2d(num_total_classes)
+        modified_count += 1
+
+        # 修改第三个 1x1 conv: Conv2d(80, 80) -> Conv2d(80, num_total_classes)
+        old_conv3 = cv3_scale[2]
+        new_conv3 = nn.Conv2d(old_conv3.in_channels, num_total_classes,
+                            kernel_size=old_conv3.kernel_size, stride=old_conv3.stride,
+                            padding=old_conv3.padding, bias=old_conv3.bias is not None)
+        with torch.no_grad():
+            new_conv3.weight[:, :80, :, :] = old_conv3.weight
+            if new_conv3.bias is not None and old_conv3.bias is not None:
+                new_conv3.bias[:80] = old_conv3.bias
+            for i in range(num_new_classes):
+                src_idx = 15 + (i % 65)
+                if src_idx < 80:
+                    new_conv3.weight[:, 80+i, :, :] = old_conv3.weight[:, src_idx, :, :]
+        cv3_scale[2] = new_conv3
+        modified_count += 1
+
+        print(f"  尺度{scale_idx}: 已修改3个类别预测层")
+
+    print(f"检测头修改完成，共修改 {modified_count} 个卷积层")
+    return model
 
 # ==================== 训练管理 ====================
 
@@ -538,16 +701,19 @@ def list_models():
         模型列表（按修改时间倒序）
     """
     models = []
-    for m in MODELS_ROOT.glob("**/best.pt"):
-        try:
-            if m.exists():
-                models.append({
-                    "path": str(m),
-                    "size_mb": round(m.stat().st_size / 1e6, 1),
-                    "modified": m.stat().st_mtime,
-                })
-        except FileNotFoundError:
-            continue  # 跳过不存在的软链接
+    # YOLO 会保存到 runs/detect/data/models/<run_id>/weights/
+    runs_detect_path = Path("runs/detect") / str(MODELS_ROOT)
+    if runs_detect_path.exists():
+        for m in runs_detect_path.glob("**/best.pt"):
+            try:
+                if m.exists():
+                    models.append({
+                        "path": str(m),
+                        "size_mb": round(m.stat().st_size / 1e6, 1),
+                        "modified": m.stat().st_mtime,
+                    })
+            except FileNotFoundError:
+                continue
     return sorted(models, key=lambda x: x["modified"], reverse=True)
 
 
@@ -688,12 +854,13 @@ def delete_model(model_id: str):
     删除训练好的模型
 
     Args:
-        model_id: 模型目录名
+        model_id: 模型目录名（如 run_id）
 
     Returns:
         删除结果
     """
-    model_path = MODELS_ROOT / model_id
+    # YOLO 模型实际保存在 runs/detect/data/models/<run_id>/
+    model_path = Path("runs/detect") / str(MODELS_ROOT) / model_id
     if not model_path.exists():
         raise HTTPException(status_code=404, detail="模型不存在")
 
@@ -713,7 +880,8 @@ def download_model(model_id: str):
     Returns:
         模型文件下载
     """
-    model_path = MODELS_ROOT / model_id / "weights" / "best.pt"
+    # YOLO 模型实际保存在 runs/detect/data/models/<run_id>/
+    model_path = Path("runs/detect") / str(MODELS_ROOT) / model_id / "weights" / "best.pt"
     if not model_path.exists():
         raise HTTPException(status_code=404, detail="模型不存在")
     return FileResponse(model_path, filename=f"{model_id}_best.pt")
@@ -802,6 +970,7 @@ def train_model(
         model.add_callback("on_train_epoch_end", on_epoch_end_callback)
 
         # 训练配置
+        # YOLO 会保存到 data/models/<run_id>/weights/
         train_config = {
             "data": str(yaml_path),
             "epochs": epochs,
@@ -821,13 +990,16 @@ def train_model(
         final_metrics = {}
         model_path = str(save_dir / "weights" / "best.pt")
 
-        # 检查实际保存位置
+        # 检查实际保存位置 (YOLO 会在 project 下创建 runs/detect 子目录)
         import os
         possible_paths = [
             str(save_dir / "weights" / "best.pt"),
             str(save_dir / "weights" / "last.pt"),
             str(MODELS_ROOT / run_id / "weights" / "best.pt"),
             str(MODELS_ROOT / run_id / "weights" / "last.pt"),
+            # YOLO 实际保存路径: runs/detect/<project>/<name>/weights/
+            str(Path("runs/detect") / str(MODELS_ROOT) / run_id / "weights" / "best.pt"),
+            str(Path("runs/detect") / str(MODELS_ROOT) / run_id / "weights" / "last.pt"),
         ]
         for p in possible_paths:
             if os.path.exists(p):
@@ -838,23 +1010,31 @@ def train_model(
         if not os.path.exists(model_path):
             raise Exception(f"训练未生成模型文件: best.pt 或 last.pt 不存在于 {save_dir}/weights/")
 
-        # 读取训练结果
-            results_csv = save_dir / "results.csv"
-            if results_csv.exists():
-                # 简单解析最后的指标
-                try:
-                    import pandas as pd
-                    df = pd.read_csv(results_csv)
-                    if not df.empty:
-                        last_row = df.iloc[-1]
-                        final_metrics = {
-                            'train_loss': float(last_row.get('train/box_loss', 0)),
-                            'val_loss': float(last_row.get('val/box_loss', 0)),
-                            'map50': float(last_row.get('metrics/mAP50(B)', 0)),
-                            'map': float(last_row.get('metrics/mAP50-95(B)', 0)),
-                        }
-                except:
-                    pass
+        # 读取训练结果 (YOLO 实际保存路径)
+        results_csv_options = [
+            save_dir / "results.csv",
+            Path("runs/detect") / str(MODELS_ROOT) / run_id / "results.csv",
+        ]
+        results_csv = None
+        for rs in results_csv_options:
+            if rs.exists():
+                results_csv = rs
+                break
+        if results_csv:
+            # 简单解析最后的指标
+            try:
+                import pandas as pd
+                df = pd.read_csv(results_csv)
+                if not df.empty:
+                    last_row = df.iloc[-1]
+                    final_metrics = {
+                        'train_loss': float(last_row.get('train/box_loss', 0)),
+                        'val_loss': float(last_row.get('val/box_loss', 0)),
+                        'map50': float(last_row.get('metrics/mAP50(B)', 0)),
+                        'map': float(last_row.get('metrics/mAP50-95(B)', 0)),
+                    }
+            except:
+                pass
 
         # 上传模型到MinIO
         try:

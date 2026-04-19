@@ -144,7 +144,32 @@ npm run build
 npm run preview -- --host 0.0.0.0 --port 3000
 ```
 
-### 3.5 环境变量
+### 3.5 服务看门狗 (自动重启)
+
+使用看门狗脚本自动监控并重启服务：
+
+```bash
+# 创建日志目录
+mkdir -p logs
+
+# 启动看门狗（会自动管理所有后端服务）
+./scripts/watchdog.sh
+
+# 停止看门狗
+pkill -f watchdog.sh
+```
+
+看门狗脚本 (`scripts/watchdog.sh`) 会自动：
+- 每 10 秒检查一次服务状态
+- 检测到服务离线时自动重启
+- 将日志写入 `logs/watchdog.log`
+
+监控的服务：
+- 训练 API (端口 8000)
+- 检测 API (端口 8001)
+- Celery Worker
+
+### 3.6 环境变量
 
 手动部署时需设置以下环境变量：
 
@@ -159,55 +184,6 @@ npm run preview -- --host 0.0.0.0 --port 3000
 | `MINIO_BUCKET` | `models` | MinIO bucket |
 | `JWT_SECRET` | `your-secret-key-change-in-production` | JWT 密钥 |
 | `JWT_ENABLED` | `false` | 是否启用 JWT 认证 |
-
----
-
-## 3. 手动部署
-
-### 3.1 安装依赖
-
-```bash
-# 系统依赖 (Ubuntu)
-apt update
-apt install -y python3.11 python3-pip git ffmpeg libgl1 libglib2.0-0
-
-# Python 依赖
-pip install -r requirements.txt
-
-# Node 依赖
-npm install
-```
-
-### 3.2 启动基础设施
-
-```bash
-# Docker 启动数据库服务
-docker compose up -d postgres redis minio
-```
-
-### 3.3 启动后端
-
-```bash
-# 训练 API（端口 8000）
-uvicorn training_pipeline:app --host 0.0.0.0 --port 8000 --workers 4
-
-# Celery Worker（需单独终端）
-celery -A training_pipeline.celery_app worker --loglevel=info --concurrency=1
-
-# 检测 API（端口 8001）
-uvicorn live_detection:app --host 0.0.0.0 --port 8001 --workers 2
-```
-
-### 3.4 启动前端
-
-```bash
-# 开发模式（热重载，端口 3000）
-npm run dev
-
-# 生产构建 + 预览
-npm run build
-npm run preview -- --host 0.0.0.0 --port 3000
-```
 
 ---
 
@@ -548,7 +524,101 @@ docker compose logs minio
 # 默认账号密码: minioadmin / minioadmin
 ```
 
+### 8.6 训练任务立即失败 (C3k2 模块错误)
+
+**错误信息**:
+```
+Can't get attribute 'C3k2' on <module 'ultralytics.nn.modules.block'
+```
+
+**原因**: ultralytics 版本与预训练模型不兼容。预训练模型使用新版 ultralytics (8.3.0+) 创建，但当前安装的是旧版本。
+
+**解决方案**:
+```bash
+pip install "ultralytics>=8.3.0"
+```
+
+### 8.7 训练任务立即失败 (polars 模块错误)
+
+**错误信息**:
+```
+No module named 'polars'
+```
+
+**解决方案**:
+```bash
+pip install polars ultralytics-thop
+```
+
+### 8.8 训练状态显示成功但模型文件未生成
+
+**排查步骤**:
+
+1. 检查 Celery worker 日志:
+```bash
+# 查看 worker 输出
+ps aux | grep celery
+cat /path/to/celery/output.log | grep -E "(error|succeeded|FAILED)"
+```
+
+2. 常见失败原因:
+   - 依赖缺失 (参考 8.6、8.7)
+   - 数据集标注文件坐标超出 [0,1] 范围
+   - 磁盘空间不足
+   - GPU 不可用或内存不足
+
+3. 重新启动 Celery worker:
+```bash
+pkill -f "celery.*worker"
+celery -A training_pipeline.celery_app worker --loglevel=info --concurrency=1
+```
+
+### 8.9 pip 安装依赖时哈希校验失败
+
+**错误信息**:
+```
+ERROR: THESE PACKAGES DO NOT MATCH THE HASHES FROM THE REQUIREMENTS FILE.
+```
+
+**解决方案**: 使用 `--no-deps` 标志跳过依赖检查:
+```bash
+pip install --no-deps --no-cache-dir -r requirements.txt
+```
+
+### 8.10 依赖安装顺序
+
+如果遇到各种模块缺失错误，建议按以下顺序安装核心依赖:
+
+```bash
+pip install --no-cache-dir \
+  fastapi==0.111.0 \
+  uvicorn==0.29.0 \
+  "celery[redis]==5.3.6" \
+  "ultralytics>=8.3.0" \
+  opencv-python-headless==4.9.0.80 \
+  pydantic==2.7.1 \
+  "pydantic-core==2.18.2" \
+  sqlalchemy==2.0.30 \
+  boto3==1.34.0 \
+  "botocore>=1.34.0,<1.35.0" \
+  "s3transfer>=0.9.0,<0.10.0" \
+  websockets==12.0 \
+  python-multipart==0.0.9 \
+  redis==5.0.4 \
+  PyJWT \
+  polars \
+  ultralytics-thop \
+  annotated-types \
+  httpx \
+  starlette \
+  jinja2 \
+  orjson \
+  ujson \
+  email_validator \
+  fastapi-cli
+```
+
 ---
 
-*文档版本: v1.1*
+*文档版本: v1.3*
 *最后更新: 2026-04-19*

@@ -296,8 +296,8 @@ export default function TrainingPlatform() {
 
   const downloadModel = async (modelPath) => {
     try {
-      // 从路径中提取模型ID (例如: data/models/b01f17f9/weights/best.pt -> b01f17f9)
-      const modelId = modelPath.split('/')[2]
+      // 从路径中提取模型ID (例如: runs/detect/data/models/b01f17f9/weights/best.pt -> b01f17f9)
+      const modelId = modelPath.split('/')[4]
       const res = await fetch(`${TRAINING_API}/models/${modelId}/download`)
       if (res.ok) {
         const blob = await res.blob()
@@ -929,7 +929,8 @@ export default function TrainingPlatform() {
                     <button
                       onClick={() => {
                         const parts = m.path.split('/')
-                        const modelId = parts[2]
+                        // runs/detect/data/models/<modelId>/weights/best.pt
+                        const modelId = parts[4]
                         if (confirm(`确定要删除模型 "${modelId}" 吗？`)) {
                           deleteModel(modelId)
                         }
