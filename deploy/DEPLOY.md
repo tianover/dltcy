@@ -99,6 +99,52 @@ docker compose build --no-cache
 docker compose up -d
 ```
 
+### 2.7 镜像导出与迁移
+
+生产环境构建的镜像可导出为压缩包，便于离线部署到其他机器。
+
+#### 导出镜像
+
+```bash
+cd deploy
+
+# 导出所有服务镜像（包含基础镜像）
+docker save -o dltcy_images.tar \
+  deploy-training-api:latest \
+  deploy-celery-worker:latest \
+  deploy-detection-api:latest \
+  deploy-frontend:latest \
+  redis:7-alpine \
+  postgres:16-alpine \
+  minio/minio:latest
+
+# 或压缩导出（推荐，节省传输时间）
+docker save -o dltcy_images.tar \
+  deploy-training-api:latest \
+  deploy-celery-worker:latest \
+  deploy-detection-api:latest \
+  deploy-frontend:latest \
+  redis:7-alpine \
+  postgres:16-alpine \
+  minio/minio:latest | gzip > dltcy_images.tar.gz
+```
+
+#### 导入镜像
+
+```bash
+# 解压并导入（如使用压缩版本）
+gunzip -c dltcy_images.tar.gz | docker load
+
+# 或直接导入
+docker load -i dltcy_images.tar
+```
+
+#### 验证导入
+
+```bash
+docker images | grep -E "(deploy|redis|postgres|minio)"
+```
+
 ---
 
 ## 3. 手动部署
