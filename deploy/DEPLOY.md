@@ -60,6 +60,8 @@ JWT_ENABLED=false
 ### 2.3 构建并启动所有服务
 
 ```bash
+cd deploy
+
 # 构建镜像
 docker compose build
 
@@ -84,6 +86,7 @@ docker compose ps
 ### 2.5 关闭服务
 
 ```bash
+cd deploy
 docker compose down      # 停止容器，保留数据卷
 docker compose down -v   # 停止并删除数据卷（慎用）
 ```
@@ -91,6 +94,7 @@ docker compose down -v   # 停止并删除数据卷（慎用）
 ### 2.6 重建并重启
 
 ```bash
+cd deploy
 docker compose build --no-cache
 docker compose up -d
 ```
@@ -117,6 +121,7 @@ npm install
 
 ```bash
 # Docker 启动数据库服务
+cd deploy
 docker compose up -d postgres redis minio
 ```
 
@@ -228,8 +233,8 @@ GPU 支持已配置在 `docker-compose.yml` 的 `celery-worker` 和 `detection-a
 services:
   celery-worker:
     build:
-      context: .
-      dockerfile: Dockerfile.backend
+      context: ..
+      dockerfile: deploy/Dockerfile.backend
     deploy:
       resources:
         reservations:
@@ -240,8 +245,8 @@ services:
 
   detection-api:
     build:
-      context: .
-      dockerfile: Dockerfile.backend
+      context: ..
+      dockerfile: deploy/Dockerfile.backend
     deploy:
       resources:
         reservations:
@@ -375,6 +380,8 @@ certbot --nginx -d your-domain.com
 ### 6.1 检查服务状态
 
 ```bash
+cd deploy
+
 # Docker 状态
 docker compose ps
 
@@ -429,6 +436,8 @@ python3 -c "from ultralytics import YOLO; m = YOLO('data/models/original/yolo11n
 ### 7.1 数据备份
 
 ```bash
+cd deploy
+
 # PostgreSQL 数据库备份
 docker compose exec postgres pg_dump -U teatheft teatheft > backup_$(date +%Y%m%d).sql
 
@@ -442,6 +451,7 @@ mc mirror minio/models minio_backups/
 ### 7.2 更新
 
 ```bash
+cd deploy
 git pull
 docker compose build --no-cache
 docker compose up -d
@@ -450,6 +460,8 @@ docker compose up -d
 ### 7.3 监控
 
 ```bash
+cd deploy
+
 # 容器资源使用
 docker stats
 
@@ -490,6 +502,8 @@ dpkg -l | grep nvidia-container
 ### 8.3 数据库连接失败
 
 ```bash
+cd deploy
+
 # 检查 PostgreSQL 状态
 docker compose logs postgres
 
@@ -504,6 +518,8 @@ docker compose up -d postgres
 ### 8.4 前端无法访问
 
 ```bash
+cd deploy
+
 # 检查容器是否运行
 docker compose ps frontend
 
@@ -517,6 +533,8 @@ docker compose exec frontend cat /etc/nginx/nginx.conf
 ### 8.5 MinIO 无法访问
 
 ```bash
+cd deploy
+
 # 检查 MinIO 日志
 docker compose logs minio
 

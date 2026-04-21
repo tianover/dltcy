@@ -33,8 +33,8 @@ services:
 
   training-api:
     build:
-      context: .
-      dockerfile: Dockerfile.backend
+      context: ..
+      dockerfile: deploy/Dockerfile.backend
     command: uvicorn training_pipeline:app --host 0.0.0.0 --port 8000
     environment:
       REDIS_URL: redis://redis:6379/0
@@ -53,8 +53,8 @@ services:
 
   celery-worker:
     build:
-      context: .
-      dockerfile: Dockerfile.backend
+      context: ..
+      dockerfile: deploy/Dockerfile.backend
     command: celery -A training_pipeline.celery_app worker --loglevel=info --concurrency=1
     environment:
       REDIS_URL: redis://redis:6379/0
@@ -77,8 +77,8 @@ services:
 
   detection-api:
     build:
-      context: .
-      dockerfile: Dockerfile.backend
+      context: ..
+      dockerfile: deploy/Dockerfile.backend
     command: uvicorn live_detection:app --host 0.0.0.0 --port 8001
     environment:
       REDIS_URL: redis://redis:6379/0
@@ -101,8 +101,8 @@ services:
 
   frontend:
     build:
-      context: .
-      dockerfile: Dockerfile.frontend
+      context: ..
+      dockerfile: deploy/Dockerfile.frontend
     ports: ["3000:3000"]
     depends_on: [training-api, detection-api]
 

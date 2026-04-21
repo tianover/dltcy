@@ -25,7 +25,8 @@ celery -A training_pipeline.celery_app worker --loglevel=info --concurrency=1  #
 npm run build   # 前端打包到 dist/
 npm run preview # 预览打包结果
 
-# Docker 部署
+# Docker 部署 (位于 deploy/ 目录)
+cd deploy
 docker compose build                    # 构建所有镜像
 docker compose up -d                    # 启动所有服务
 docker compose logs -f                  # 查看日志
@@ -76,20 +77,20 @@ YOLO 文本格式: `类别索引 x_center y_center width height` (归一化坐�
 | `postgres` | postgres:16-alpine | 5432 | PostgreSQL 数据库 |
 | `redis` | redis:7-alpine | 6379 | Celery broker |
 | `minio` | minio/minio | 9000, 9001 | S3 对象存储 |
-| `training-api` | `Dockerfile.backend` | 8000 | 训练后端 FastAPI |
-| `celery-worker` | `Dockerfile.backend` | - | Celery 异步训练 |
-| `detection-api` | `Dockerfile.backend` | 8001 | 检测后端 FastAPI |
-| `frontend` | `Dockerfile.frontend` | 3000 | React + nginx |
+| `training-api` | `deploy/Dockerfile.backend` | 8000 | 训练后端 FastAPI |
+| `celery-worker` | `deploy/Dockerfile.backend` | - | Celery 异步训练 |
+| `detection-api` | `deploy/Dockerfile.backend` | 8001 | 检测后端 FastAPI |
+| `frontend` | `deploy/Dockerfile.frontend` | 3000 | React + nginx |
 
 ### 关键文件
 
 | 文件 | 作用 |
 |------|------|
-| `Dockerfile.backend` | Python 后端镜像构建（python:3.11-slim + ffmpeg + OpenCV） |
-| `Dockerfile.frontend` | 多阶段构建：Node 18 构建 + nginx:alpine 托管 |
-| `nginx.conf` | 前端 nginx 配置：React Router + /api/ 和 /detection/ 反向代理 + WebSocket |
-| `docker-compose.yml` | 所有服务编排，GPU 支持已配置 |
-| `.dockerignore` | 构建时排除 node_modules、__pycache__、*.pt 等 |
+| `deploy/Dockerfile.backend` | Python 后端镜像构建（python:3.11-slim + ffmpeg + OpenCV） |
+| `deploy/Dockerfile.frontend` | 多阶段构建：Node 18 构建 + nginx:alpine 托管 |
+| `deploy/nginx.conf` | 前端 nginx 配置：React Router + /api/ 和 /detection/ 反向代理 + WebSocket |
+| `deploy/docker-compose.yml` | 所有服务编排，GPU 支持已配置 |
+| `deploy/.dockerignore` | 构建时排除 node_modules、__pycache__、*.pt 等 |
 | `live_detection.py` | 检测后端：WebSocket 流处理、OpenCV 帧读取、YOLO 推理 |
 | `training_pipeline.py` | 训练后端：数据集管理、Celery 任务、MinIO 上传 |
 | `auth_middleware.py` | 训练 API 的认证中间件 |
