@@ -22,12 +22,14 @@
 
 ```bash
 # 启动前端 (端口 3000)
-cd /Volumes/Work/IDE/app/dltcy
+cd dltcy
 npm run dev
 # 访问 http://localhost:3000
 
 # 启动后端 API
 uvicorn live_detection:app --host 0.0.0.0 --port 8001 --reload
+celery -A training_pipeline.celery_app worker --loglevel=info --concurrency=1
+
 ```
 
 ### 1.2 服务端口
