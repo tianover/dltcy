@@ -4,6 +4,9 @@ WORKDIR /app
 
 # No system packages needed: opencv-python-headless ships its own libs
 
+# Install curl for healthcheck
+RUN apt-get update && apt-get install -y --no-install-recommends curl && rm -rf /var/lib/apt/lists/*
+
 COPY requirements.txt .
 RUN pip install --no-cache-dir --timeout 600 -r requirements.txt
 

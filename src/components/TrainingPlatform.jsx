@@ -109,6 +109,7 @@ export default function TrainingPlatform() {
   const [datasets, setDatasets] = useState([])
   const [selectedDataset, setSelectedDataset] = useState('')
   const [uploading, setUploading] = useState(false)
+  const [progressText, setProgressText] = useState('')
   const [showUpload, setShowUpload] = useState(false) // 展开/收起上传区域
 
   // 训练参数
@@ -237,29 +238,47 @@ export default function TrainingPlatform() {
     }
 
     setUploading(true)
-    const formData = new FormData()
-
-    imageFiles.forEach(f => formData.append('images', f))
-    labelFiles.forEach(f => formData.append('labels', f))
-    formData.append('name', datasetName)
+    setProgressText('准备上传...')
+    const BATCH_SIZE = 500
+    let currentDatasetId = null
 
     try {
-      const res = await fetch(`${TRAINING_API}/datasets/upload`, {
-        method: 'POST',
-        body: formData,
-      })
-      if (res.ok) {
+      for (let i = 0; i < imageFiles.length; i += BATCH_SIZE) {
+        const imageBatch = imageFiles.slice(i, i + BATCH_SIZE)
+        const labelBatch = labelFiles.slice(i, i + BATCH_SIZE)
+        const formData = new FormData()
+        imageBatch.forEach(f => formData.append('images', f))
+        labelBatch.forEach(f => formData.append('labels', f))
+        formData.append('name', datasetName)
+        if (currentDatasetId) {
+          formData.append('dataset_id', currentDatasetId)
+        }
+
+        const batchNum = Math.floor(i / BATCH_SIZE) + 1
+        const totalBatches = Math.ceil(imageFiles.length / BATCH_SIZE)
+        setProgressText(`上传中 第${batchNum}/${totalBatches}批 (${Math.min(i + BATCH_SIZE, imageFiles.length)}/${imageFiles.length})...`)
+
+        const res = await fetch(`${TRAINING_API}/datasets/upload`, {
+          method: 'POST',
+          body: formData,
+        })
+        if (!res.ok) {
+          const err = await res.json()
+          throw new Error(err.detail || '上传失败')
+        }
         const data = await res.json()
-        setSelectedDataset(data.id)
-        loadDatasets()
-        alert(`数据集上传成功！ID: ${data.id}`)
-      } else {
-        alert('上传失败')
+        currentDatasetId = data.id
       }
+
+      setSelectedDataset(currentDatasetId)
+      loadDatasets()
+      setProgressText('')
+      alert(`数据集上传成功！ID: ${currentDatasetId}`)
     } catch (e) {
       alert('上传失败: ' + e.message)
     } finally {
       setUploading(false)
+      setProgressText('')
     }
   }
 
@@ -537,7 +556,7 @@ export default function TrainingPlatform() {
                 {uploading ? (
                   <>
                     <span style={{ marginRight: 8 }}>⏳</span>
-                    上传中...
+                    {progressText || '上传中...'}
                   </>
                 ) : (
                   <>

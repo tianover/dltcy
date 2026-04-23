@@ -27,6 +27,7 @@ npm run dev
 # 访问 http://localhost:3000
 
 # 启动后端 API
+uvicorn training_pipeline:app --host 0.0.0.0 --port 8000 --reload
 uvicorn live_detection:app --host 0.0.0.0 --port 8001 --reload
 celery -A training_pipeline.celery_app worker --loglevel=info --concurrency=1
 

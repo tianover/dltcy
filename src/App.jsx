@@ -76,7 +76,7 @@ export default function App() {
             signal: controller.signal
           })
           const data2 = await res2.json()
-          trainingOnline = data2.status === 'healthy'
+          trainingOnline = data2.status === 'healthy' || data2.status === 'degraded'
         } catch {}
 
         setStatus({ online: data1.status === 'healthy', trainingOnline, checking: false })

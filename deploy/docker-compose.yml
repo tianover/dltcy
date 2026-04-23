@@ -14,10 +14,22 @@ services:
     volumes:
       - pg_data:/var/lib/postgresql/data
     ports: ["5432:5432"]
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U teatheft"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
 
   redis:
     image: redis:7-alpine
     ports: ["6379:6379"]
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
 
   minio:
     image: minio/minio
@@ -28,6 +40,12 @@ services:
     volumes:
       - minio_data:/data
     ports: ["9000:9000", "9001:9001"]
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:9000/minio/health/live"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
 
   # ─── Backend ───────────────────────────────────────────────────────────────
 
@@ -36,6 +54,7 @@ services:
       context: ..
       dockerfile: deploy/Dockerfile.backend
     command: uvicorn training_pipeline:app --host 0.0.0.0 --port 8000
+    restart: unless-stopped
     environment:
       REDIS_URL: redis://redis:6379/0
       DATA_ROOT: /data
@@ -49,13 +68,26 @@ services:
     volumes:
       - model_data:/data
     ports: ["8000:8000"]
-    depends_on: [redis, postgres, minio]
+    depends_on:
+      redis:
+        condition: service_healthy
+      postgres:
+        condition: service_started
+      minio:
+        condition: service_started
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8000/health"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
 
   celery-worker:
     build:
       context: ..
       dockerfile: deploy/Dockerfile.backend
     command: celery -A training_pipeline.celery_app worker --loglevel=info --concurrency=1
+    restart: unless-stopped
     environment:
       REDIS_URL: redis://redis:6379/0
       DATA_ROOT: /data
@@ -66,7 +98,9 @@ services:
     volumes:
       - model_data:/data
       - /dev/shm:/dev/shm
-    depends_on: [redis, minio]
+    depends_on:
+      redis:
+        condition: service_healthy
     deploy:
       resources:
         reservations:
@@ -80,6 +114,7 @@ services:
       context: ..
       dockerfile: deploy/Dockerfile.backend
     command: uvicorn live_detection:app --host 0.0.0.0 --port 8001
+    restart: unless-stopped
     environment:
       REDIS_URL: redis://redis:6379/0
       DATA_ROOT: /data
@@ -88,7 +123,15 @@ services:
     volumes:
       - model_data:/data
     ports: ["8001:8001"]
-    depends_on: [redis]
+    depends_on:
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8001/health"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
     deploy:
       resources:
         reservations:
@@ -104,6 +147,7 @@ services:
       context: ..
       dockerfile: deploy/Dockerfile.frontend
     ports: ["3000:3000"]
+    restart: unless-stopped
     depends_on: [training-api, detection-api]
 
 volumes:

@@ -32,6 +32,25 @@ function toYolo(ann, imgW, imgH, labels) {
   return `${classIdx} ${cx} ${cy} ${w} ${h}`
 }
 
+// 解析 YOLO 格式行为标注对象 (用于导入已有数据集)
+function fromYolo(yoloLine, imgW, imgH, labels) {
+  const parts = yoloLine.trim().split(/\s+/)
+  if (parts.length < 5) return null
+  const [classIdxStr, xc, yc, w, h] = parts
+  const classIdx = parseInt(classIdxStr)
+  // 反向偏移：后端将用户类别索引 +80
+  const labelIdx = classIdx - 80
+  const labelId = labels[labelIdx]?.id || labels[0]?.id || 'object'
+  return {
+    id: uuid(),
+    label: labelId,
+    x: (parseFloat(xc) - parseFloat(w) / 2) * imgW,
+    y: (parseFloat(yc) - parseFloat(h) / 2) * imgH,
+    w: parseFloat(w) * imgW,
+    h: parseFloat(h) * imgH,
+  }
+}
+
 // 将文件转换为 base64
 function fileToBase64(file) {
   return new Promise((resolve, reject) => {
@@ -66,7 +85,25 @@ async function saveToStorage(files, originalFiles) {
     }))
     localStorage.setItem(STORAGE_KEY, JSON.stringify(data))
   } catch (e) {
-    console.error('保存失败:', e)
+    if (e.name === 'QuotaExceededError') {
+      console.warn('存储空间不足，数据量过大。标注数据将继续保留在内存中，关闭页面后需要重新导入。')
+      // 尝试只保存不含图片的数据（标注信息）
+      try {
+        const minimalData = files.map(f => ({
+          id: f.id,
+          name: f.name,
+          type: f.type,
+          annotations: f.annotations,
+          naturalW: f.naturalW,
+          naturalH: f.naturalH,
+        }))
+        localStorage.setItem(STORAGE_KEY + '_minimal', JSON.stringify(minimalData))
+      } catch (e2) {
+        console.error('最小化保存也失败:', e2)
+      }
+    } else {
+      console.error('保存失败:', e)
+    }
   }
 }
 
@@ -74,13 +111,26 @@ async function saveToStorage(files, originalFiles) {
 function loadFromStorage() {
   try {
     const data = localStorage.getItem(STORAGE_KEY)
-    if (!data) return []
-    const parsed = JSON.parse(data)
-    // 将 base64 转换为 blob URL
-    return parsed.map(f => ({
-      ...f,
-      url: f.imageData ? f.imageData : f.url,
-    }))
+    if (data) {
+      const parsed = JSON.parse(data)
+      // 将 base64 转换为 blob URL
+      return parsed.map(f => ({
+        ...f,
+        url: f.imageData ? f.imageData : f.url,
+      }))
+    }
+    // 尝试加载最小化保存的数据（不含图片）
+    const minimalData = localStorage.getItem(STORAGE_KEY + '_minimal')
+    if (minimalData) {
+      console.warn('使用最小化备份数据，图片数据已丢失，需要重新导入。')
+      const parsed = JSON.parse(minimalData)
+      return parsed.map(f => ({
+        ...f,
+        url: undefined,
+        imageData: undefined,
+      }))
+    }
+    return []
   } catch (e) {
     console.error('加载失败:', e)
     return []
@@ -109,6 +159,16 @@ function exportYolo(files, labels) {
   }
 }
 
+function base64ToFile(dataUrl, filename) {
+  const arr = dataUrl.split(',')
+  const mime = arr[0].match(/:(.*?);/)[1]
+  const bstr = atob(arr[1])
+  let n = bstr.length
+  const u8arr = new Uint8Array(n)
+  while (n--) u8arr[n] = bstr.charCodeAt(n)
+  return new File([u8arr], filename, { type: mime })
+}
+
 // 上传到训练后端
 async function uploadToTraining(files, originalFiles, labels) {
   if (files.length === 0) return { success: false, message: '没有数据' }
@@ -125,6 +185,7 @@ async function uploadToTraining(files, originalFiles, labels) {
   const formData = new FormData()
   const imageFiles = []
   const labelFiles = []
+  const errors = []
 
   for (const f of hasAnnotations) {
     let imgFile = fileMap.get(f.name)
@@ -132,20 +193,30 @@ async function uploadToTraining(files, originalFiles, labels) {
     // 如果没有 originalFile，尝试从 base64 或 blob URL 加载
     if (!imgFile) {
       try {
-        const resp = await fetch(f.url)
-        const blob = await resp.blob()
-        imgFile = new File([blob], f.name, { type: blob.type || 'image/jpeg' })
-      } catch (e) {
-        // 如果 fetch 失败，可能是 base64 格式
-        if (f.imageData) {
-          // base64 转 blob
-          const base64Response = await fetch(f.imageData)
-          const blob = await base64Response.blob()
+        // 优先使用 base64 数据
+        if (f.imageData && typeof f.imageData === 'string' && f.imageData.startsWith('data:')) {
+          console.log(`处理图片 ${f.name}: base64 data, length=${f.imageData.length}`)
+          imgFile = base64ToFile(f.imageData, f.name)
+          console.log(`base64ToFile 结果:`, imgFile, imgFile instanceof File)
+        } else if (f.url && f.url.startsWith('blob:')) {
+          // blob URL 需要特殊处理
+          console.log(`处理图片 ${f.name}: blob URL`)
+          const resp = await fetch(f.url)
+          if (!resp.ok) throw new Error(`HTTP ${resp.status}`)
+          const blob = await resp.blob()
+          if (blob.size === 0) throw new Error('Empty blob')
           imgFile = new File([blob], f.name, { type: blob.type || 'image/jpeg' })
+          console.log(`blobToFile 结果:`, imgFile, imgFile instanceof File)
         } else {
-          return { success: false, message: `加载图片失败: ${f.name}` }
+          console.log(`处理图片 ${f.name} 失败: imageData=${typeof f.imageData}, url=${f.url}`)
+          throw new Error('No image data available')
         }
+      } catch (e) {
+        errors.push(`${f.name}: ${e.message}`)
+        continue
       }
+    } else {
+      console.log(`处理图片 ${f.name}: 从 originalFiles 获取`)
     }
     imageFiles.push(imgFile)
 
@@ -156,23 +227,122 @@ async function uploadToTraining(files, originalFiles, labels) {
     labelFiles.push(new File([labelBlob], labelName, { type: 'text/plain' }))
   }
 
+  if (errors.length > 0) {
+    console.error('部分图片加载失败:', errors)
+  }
+
+  if (imageFiles.length === 0) {
+    return { success: false, message: `没有可上传的图片: ${errors.slice(0, 3).join('; ')}` }
+  }
+
   imageFiles.forEach(f => formData.append('images', f))
   labelFiles.forEach(f => formData.append('labels', f))
   formData.append('name', `tea_dataset_${Date.now()}`)
 
+  // 调试信息
+  console.log('上传数据:', {
+    imageCount: imageFiles.length,
+    labelCount: labelFiles.length,
+    imageFiles: imageFiles.map(f => ({ name: f.name, size: f.size, type: f.type, isFile: f instanceof File })),
+    errors: errors.slice(0, 5),
+  })
+  console.log('imageFiles 详情:', imageFiles.map(f => String(f).substring(0, 100)))
+
+  // 分批上传，每批最多 500 个文件
+  const BATCH_SIZE = 500
+  let currentDatasetId = null
+
+  for (let i = 0; i < imageFiles.length; i += BATCH_SIZE) {
+    const batchFormData = new FormData()
+    const imageBatch = imageFiles.slice(i, i + BATCH_SIZE)
+    const labelBatch = labelFiles.slice(i, i + BATCH_SIZE)
+    imageBatch.forEach(f => batchFormData.append('images', f))
+    labelBatch.forEach(f => batchFormData.append('labels', f))
+    batchFormData.append('name', `tea_dataset_${Date.now()}`)
+    if (currentDatasetId) {
+      batchFormData.append('dataset_id', currentDatasetId)
+    }
+
+    const batchNum = Math.floor(i / BATCH_SIZE) + 1
+    const totalBatches = Math.ceil(imageFiles.length / BATCH_SIZE)
+    console.log(`上传第 ${batchNum}/${totalBatches} 批`)
+
+    const response = await fetch(`${TRAINING_API}/datasets/upload`, {
+      method: 'POST',
+      body: batchFormData,
+    })
+    if (!response.ok) {
+      const errorText = await response.text()
+      return { success: false, message: `上传失败: ${response.status} - ${errorText}` }
+    }
+    const result = await response.json()
+    currentDatasetId = result.id
+  }
+
+  return { success: true, dataset: { id: currentDatasetId } }
+}
+
+// 保存修改（另存为新数据集）
+async function saveDataset() {
+  if (files.length === 0) return { success: false, message: '没有数据' }
+
+  const hasAnnotations = files.filter(f => f.annotations.length > 0)
+  if (hasAnnotations.length === 0) return { success: false, message: '没有标注数据' }
+
+  setUploading(true)
+  setUploadStatus('正在保存...')
+
   try {
+    const formData = new FormData()
+    const imageFiles = []
+    const labelFiles = []
+
+    for (const f of hasAnnotations) {
+      // 获取图片数据
+      let imgFile = null
+      if (f.url && f.url.startsWith('blob:')) {
+        const resp = await fetch(f.url)
+        const blob = await resp.blob()
+        imgFile = new File([blob], f.name, { type: blob.type || 'image/jpeg' })
+      } else if (f.imageData && f.imageData.startsWith('data:')) {
+        imgFile = base64ToFile(f.imageData, f.name)
+      }
+
+      if (!imgFile) continue
+      imageFiles.push(imgFile)
+
+      // 生成标注
+      const lines = f.annotations.map(a => toYolo(a, f.naturalW || 640, f.naturalH || 480, labels))
+      const labelBlob = new Blob([lines.join('\n')], { type: 'text/plain' })
+      const labelName = f.name.replace(/\.[^.]+$/, '.txt')
+      labelFiles.push(new File([labelBlob], labelName, { type: 'text/plain' }))
+    }
+
+    imageFiles.forEach(f => formData.append('images', f))
+    labelFiles.forEach(f => formData.append('labels', f))
+    formData.append('name', `${currentDatasetName || 'dataset'}_updated_${Date.now()}`)
+
     const response = await fetch(`${TRAINING_API}/datasets/upload`, {
       method: 'POST',
       body: formData,
     })
+
     if (response.ok) {
       const result = await response.json()
+      setUploadStatus('保存成功')
+      setCurrentDatasetId(result.id)
+      setCurrentDatasetName(result.name)
+      setTimeout(() => setUploadStatus(null), 3000)
       return { success: true, dataset: result }
     } else {
-      return { success: false, message: `上传失败: ${response.status}` }
+      setUploadStatus(null)
+      return { success: false, message: `保存失败: ${response.status}` }
     }
   } catch (e) {
-    return { success: false, message: `连接失败: ${e.message}` }
+    setUploadStatus(null)
+    return { success: false, message: `保存失败: ${e.message}` }
+  } finally {
+    setUploading(false)
   }
 }
 
@@ -230,6 +400,17 @@ const styles = {
     cursor: 'pointer',
     transition: 'all 0.2s',
     boxShadow: 'var(--glow-cyan)',
+  },
+  buttonSecondary: {
+    padding: '10px 20px',
+    borderRadius: 8,
+    border: '1px solid var(--color-border)',
+    background: 'var(--color-bg-secondary)',
+    color: 'var(--color-text-primary)',
+    fontSize: 13,
+    fontWeight: 600,
+    cursor: 'pointer',
+    transition: 'all 0.2s',
   },
   labelButton: {
     display: 'flex', alignItems: 'center', gap: 10,
@@ -346,10 +527,15 @@ function AnnotationCanvas({ file, activeLabel, labels, onUpdateAnnotations }) {
 
     file.annotations.forEach((ann, idx) => {
       const lbl = getLabel(ann.label)
-      const x = ann.x
-      const y = ann.y
-      const w = ann.w
-      const h = ann.h
+      // scale: 将标注坐标从原图坐标系转换到 canvas 坐标系
+      const canvasW = canvas.width
+      const canvasH = canvas.height
+      const scaleX = canvasW / (file.naturalW || canvasW)
+      const scaleY = canvasH / (file.naturalH || canvasH)
+      const x = ann.x * scaleX
+      const y = ann.y * scaleY
+      const w = ann.w * scaleX
+      const h = ann.h * scaleY
       ctx.strokeStyle = lbl.color
       ctx.lineWidth = 1.5
       ctx.strokeRect(x, y, w, h)
@@ -364,17 +550,18 @@ function AnnotationCanvas({ file, activeLabel, labels, onUpdateAnnotations }) {
 
     if (drawing) {
       const lbl = getLabel(activeLabel)
-      const x = Math.min(drawing.x0, drawing.x1)
-      const y = Math.min(drawing.y0, drawing.y1)
-      const w = Math.abs(drawing.x1 - drawing.x0)
-      const h = Math.abs(drawing.y1 - drawing.y0)
+      const rawX = Math.min(drawing.x0, drawing.x1)
+      const rawY = Math.min(drawing.y0, drawing.y1)
+      const rawW = Math.abs(drawing.x1 - drawing.x0)
+      const rawH = Math.abs(drawing.y1 - drawing.y0)
+      // drawing.x0/x1/y0/y1 是 canvas 像素坐标，无需缩放
       ctx.strokeStyle = lbl.color
       ctx.lineWidth = 1.5
       ctx.setLineDash([5, 3])
-      ctx.strokeRect(x, y, w, h)
+      ctx.strokeRect(rawX, rawY, rawW, rawH)
       ctx.setLineDash([])
       ctx.fillStyle = lbl.color + '18'
-      ctx.fillRect(x, y, w, h)
+      ctx.fillRect(rawX, rawY, rawW, rawH)
     }
   }, [file, drawing, activeLabel, scale, offset, labels])
 
@@ -406,16 +593,23 @@ function AnnotationCanvas({ file, activeLabel, labels, onUpdateAnnotations }) {
     const { x, y } = canvasXY(e)
     const canvasX = x
     const canvasY = y
-    const w = Math.abs(canvasX - drawing.x0)
-    const h = Math.abs(canvasY - drawing.y0)
-    if (w > 8 && h > 8) {
+    const rawW = Math.abs(canvasX - drawing.x0)
+    const rawH = Math.abs(canvasY - drawing.y0)
+    if (rawW > 8 && rawH > 8) {
+      // 将 canvas 像素坐标转换为原图坐标（与 fromYolo 导入的标注坐标系统一）
+      const canvasW = canvas.width
+      const canvasH = canvas.height
+      const imgW = file.naturalW || canvasW
+      const imgH = file.naturalH || canvasH
+      const scaleX = canvasW / imgW
+      const scaleY = canvasH / imgH
       const newAnn = {
         id: uuid(),
         label: activeLabel,
-        x: Math.min(drawing.x0, canvasX),
-        y: Math.min(drawing.y0, canvasY),
-        w: w,
-        h: h,
+        x: Math.min(drawing.x0, canvasX) / scaleX,
+        y: Math.min(drawing.y0, canvasY) / scaleY,
+        w: rawW / scaleX,
+        h: rawH / scaleY,
       }
       onUpdateAnnotations([...file.annotations, newAnn])
     }
@@ -478,15 +672,17 @@ function UploadZone({ onFiles }) {
 
   const handleFiles = async (fileList) => {
     const arr = Array.from(fileList)
-    const processed = await Promise.all(arr.map(async (f) => ({
+    const originalArr = Array.from(fileList)  // 保存原始文件
+    const processed = await Promise.all(arr.map(async (f, i) => ({
       id: uuid(),
       name: f.name,
       url: URL.createObjectURL(f),
       imageData: await fileToBase64(f),  // 保存 base64 供持久化
       type: f.type.startsWith('video') ? 'video' : 'image',
+      _originalFile: originalArr[i],  // 保存原始文件引用
       annotations: [],
     })))
-    onFiles(processed)
+    onFiles(processed, originalArr)
   }
 
   return (
@@ -527,6 +723,9 @@ export default function AnnotationPlatform() {
   const [activeLabel, setActiveLabel] = useState(DEFAULT_LABELS[0].id)
   const [uploading, setUploading] = useState(false)
   const [uploadStatus, setUploadStatus] = useState(null)
+  const [currentDatasetId, setCurrentDatasetId] = useState(null)  // 当前编辑的数据集
+  const [currentDatasetName, setCurrentDatasetName] = useState(null)  // 当前编辑的数据集名称
+  const [importing, setImporting] = useState(false)  // 导入中状态
 
   // 加载类别列表
   useEffect(() => {
@@ -547,6 +746,11 @@ export default function AnnotationPlatform() {
     loadCategories()
   }, [])
 
+  // 导入数据集的文件选择 refs
+  const importZipInputRef = useRef(null)
+  const [importZipFile, setImportZipFile] = useState(null)  // 选中的压缩包
+  const [showImportModal, setShowImportModal] = useState(false)  // 显示导入弹窗
+
   // 初始化时加载保存的数据
   useEffect(() => {
     const saved = loadFromStorage()
@@ -563,8 +767,8 @@ export default function AnnotationPlatform() {
     }
   }, [files])
 
-  const addFiles = (newFiles) => {
-    setOriginalFiles((prev) => [...prev, ...newFiles])
+  const addFiles = (newFiles, originalFiles = []) => {
+    setOriginalFiles((prev) => [...prev, ...originalFiles])
     setFiles((prev) => {
       const updated = [...prev, ...newFiles]
       if (!selected && updated.length > 0) setSelected(updated[0].id)
@@ -573,7 +777,11 @@ export default function AnnotationPlatform() {
   }
 
   const deleteFile = (id) => {
-    setFiles((prev) => prev.filter((f) => f.id !== id))
+    setFiles((prev) => {
+      const next = prev.filter((f) => f.id !== id)
+      if (next.length === 0) localStorage.removeItem(STORAGE_KEY)
+      return next
+    })
     setSelected((s) => (s === id ? null : s))
   }
 
@@ -586,6 +794,118 @@ export default function AnnotationPlatform() {
 
   const updateAnnotations = (fileId, annotations) => {
     setFiles((prev) => prev.map((f) => (f.id === fileId ? { ...f, annotations } : f)))
+  }
+
+  // 导入本地 YOLO 数据集（从压缩包）
+  async function importLocalDataset(zipFile) {
+    setImporting(true)
+    try {
+      // 解压压缩包
+      const zip = new JSZip()
+      const zipContents = await zip.loadAsync(zipFile)
+
+      // 收集图片和标注文件（过滤掉 macOS 的 ._ 文件）
+      const imageFiles = []
+      const labelFiles = []
+
+      for (const [filename, file] of Object.entries(zipContents.files)) {
+        if (file.dir) continue
+        // 跳过 macOS 的 ._ 隐藏文件（如 images/train/._xxx.jpg）
+        if (filename.includes('/._') || filename.startsWith('._')) continue
+        const ext = filename.split('.').pop().toLowerCase()
+        if (['jpg', 'jpeg', 'png'].includes(ext)) {
+          imageFiles.push({ filename, file })
+        } else if (ext === 'txt') {
+          labelFiles.push({ filename, file })
+        }
+      }
+
+      // 创建文件名到标注内容的映射
+      const labelMap = new Map()
+      for (const { filename, file } of labelFiles) {
+        const text = await file.async('string')
+        labelMap.set(filename, text)
+      }
+
+      // 获取当前类别（用于 fromYolo）
+      const currentLabels = labels
+
+      const importedFiles = []
+
+      for (const { filename } of imageFiles) {
+        try {
+          // 获取文件
+          const fileObj = zipContents.files[filename]
+          const blob = await fileObj.async('blob')
+          const imgUrl = URL.createObjectURL(blob)
+
+          // 查找对应的标注文件
+          const baseName = filename.replace(/\.[^.]+$/, '.txt')
+          const possibleLabelNames = [
+            baseName,
+            baseName.replace('images/train/', 'labels/train/'),
+            baseName.replace('images/', 'labels/'),
+            `labels/train/${baseName}`,
+          ]
+          let labelText = null
+          for (const name of possibleLabelNames) {
+            if (labelMap.has(name)) {
+              labelText = labelMap.get(name)
+              break
+            }
+          }
+
+          // 获取图片实际尺寸
+          const dimensions = await new Promise((resolve) => {
+            const img = new Image()
+            img.onload = () => resolve({ w: img.naturalWidth, h: img.naturalHeight })
+            img.onerror = () => resolve({ w: 640, h: 480 })
+            img.src = imgUrl
+          })
+
+          let annotations = []
+          if (labelText) {
+            // 解析 YOLO 格式
+            const lines = labelText.trim().split('\n').filter(l => l.trim())
+            annotations = lines.map(line => fromYolo(line, dimensions.w, dimensions.h, currentLabels)).filter(Boolean)
+          }
+
+          // 获取图片 base64 用于存储
+          const imageData = await fileToBase64(new File([blob], filename.split('/').pop(), { type: blob.type || 'image/jpeg' }))
+
+          importedFiles.push({
+            id: uuid(),
+            name: filename.split('/').pop(),  // 只保留文件名
+            url: imgUrl,
+            imageData,
+            type: 'image',
+            annotations,
+            naturalW: dimensions.w,
+            naturalH: dimensions.h,
+          })
+        } catch (e) {
+          console.error(`导入图片 ${filename} 失败:`, e)
+        }
+      }
+
+      if (importedFiles.length === 0) {
+        setImporting(false)
+        return { success: false, message: '数据集为空或导入失败' }
+      }
+
+// 设置文件列表
+      setFiles(importedFiles)
+      setOriginalFiles([])  // 导入的数据没有原始 File 对象引用，需要从 imageData 或 url 重建
+      if (importedFiles[0]) setSelected(importedFiles[0].id)
+      setCurrentDatasetName(zipFile.name.replace('.zip', '') || 'imported_dataset')
+      setShowImportModal(false)
+      setImporting(false)
+
+      return { success: true }
+    } catch (e) {
+      setImporting(false)
+      return { success: false, message: `导入失败: ${e.message}` }
+    }
   }
 
   const selectedFile = files.find((f) => f.id === selected)
@@ -609,6 +929,18 @@ export default function AnnotationPlatform() {
           </p>
         </div>
         <button
+          onClick={() => {
+            setImportZipFile(null)
+            setShowImportModal(true)
+          }}
+          style={{
+            ...styles.buttonSecondary,
+            marginRight: 12,
+          }}
+        >
+          导入数据集
+        </button>
+        <button
           onClick={() => exportYolo(files, labels)}
           disabled={stats.total === 0}
           style={{
@@ -623,7 +955,9 @@ export default function AnnotationPlatform() {
           onClick={async () => {
             setUploading(true)
             setUploadStatus(null)
-            const result = await uploadToTraining(files, originalFiles, labels)
+            const result = currentDatasetId
+              ? await saveDataset()
+              : await uploadToTraining(files, originalFiles, labels)
             setUploading(false)
             setUploadStatus(result)
           }}
@@ -633,9 +967,12 @@ export default function AnnotationPlatform() {
             opacity: uploading || stats.total === 0 ? 0.4 : 1,
             cursor: uploading || stats.total === 0 ? 'default' : 'pointer',
             marginLeft: 12,
+            background: currentDatasetId
+              ? 'linear-gradient(135deg, #10b981 0%, #059669 100%)'
+              : undefined,
           }}
         >
-          {uploading ? '上传中...' : '上传训练'}
+          {uploading ? (currentDatasetId ? '保存中...' : '上传中...') : (currentDatasetId ? '保存修改' : '上传训练')}
         </button>
       </div>
       {uploadStatus && (
@@ -800,6 +1137,110 @@ export default function AnnotationPlatform() {
           </div>
         </div>
       </div>
+
+      {/* 导入数据集弹窗 */}
+      {showImportModal && (
+        <div style={{
+          position: 'fixed', top: 0, left: 0, right: 0, bottom: 0,
+          background: 'rgba(0,0,0,0.7)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 1000,
+        }}>
+          <div style={{
+            background: 'var(--color-bg-card)', border: '1px solid var(--color-border)',
+            borderRadius: 16, padding: 24, width: 560, maxHeight: '85vh', overflow: 'auto',
+          }}>
+            <h3 style={{ margin: '0 0 20px', fontSize: 18 }}>导入本地数据集</h3>
+            <p style={{ margin: '0 0 16px', fontSize: 13, color: 'var(--color-text-muted)' }}>
+              选择包含 YOLO 格式图片和标注文件的 ZIP 压缩包
+            </p>
+
+            {/* 压缩包选择 */}
+            <div style={{ marginBottom: 20 }}>
+              <div
+                onClick={() => importZipInputRef.current?.click()}
+                onDragOver={(e) => { e.preventDefault(); e.stopPropagation() }}
+                onDrop={(e) => {
+                  e.preventDefault()
+                  e.stopPropagation()
+                  const files = Array.from(e.dataTransfer.files).filter(f => f.name.endsWith('.zip'))
+                  if (files.length > 0) {
+                    setImportZipFile(files[0])
+                  }
+                }}
+                style={{
+                  border: '2px dashed var(--color-border)', borderRadius: 12, padding: 32,
+                  textAlign: 'center', cursor: 'pointer',
+                  background: 'var(--color-bg-secondary)',
+                }}
+              >
+                <p style={{ margin: 0, color: 'var(--color-text-muted)', fontSize: 14 }}>
+                  点击选择 ZIP 压缩包或拖放到这里
+                </p>
+                <p style={{ margin: '8px 0 0', fontSize: 12, color: 'var(--color-text-muted)' }}>
+                  支持 YOLO 标准结构：images/train/*.jpg + labels/train/*.txt
+                </p>
+              </div>
+              <input
+                ref={importZipInputRef}
+                type="file"
+                accept=".zip"
+                style={{ display: 'none' }}
+                onChange={(e) => {
+                  const file = e.target.files?.[0]
+                  if (file) setImportZipFile(file)
+                }}
+              />
+              {importZipFile && (
+                <div style={{ marginTop: 12, padding: 12, background: 'var(--color-bg-secondary)', borderRadius: 8 }}>
+                  <p style={{ margin: 0, fontSize: 13, fontWeight: 500 }}>{importZipFile.name}</p>
+                  <p style={{ margin: '4px 0 0', fontSize: 12, color: 'var(--color-text-muted)' }}>
+                    {(importZipFile.size / 1024 / 1024).toFixed(2)} MB
+                  </p>
+                </div>
+              )}
+            </div>
+
+            {/* 操作按钮 */}
+            <div style={{ display: 'flex', gap: 12 }}>
+              <button
+                onClick={() => {
+                  setShowImportModal(false)
+                  setImportZipFile(null)
+                }}
+                style={{
+                  flex: 1, background: 'var(--color-bg-tertiary)', border: '1px solid var(--color-border)',
+                  borderRadius: 8, padding: '12px 20px', color: 'var(--color-text-secondary)', cursor: 'pointer',
+                }}
+              >
+                取消
+              </button>
+              <button
+                onClick={async () => {
+                  if (!importZipFile) {
+                    alert('请选择 ZIP 压缩包')
+                    return
+                  }
+                  const result = await importLocalDataset(importZipFile)
+                  if (!result.success) {
+                    alert(result.message)
+                  }
+                }}
+                disabled={importing || !importZipFile}
+                style={{
+                  flex: 1,
+                  background: !importZipFile ? 'var(--color-bg-tertiary)' : 'linear-gradient(135deg, var(--color-accent-cyan) 0%, var(--color-accent-blue) 100%)',
+                  border: 'none',
+                  borderRadius: 8, padding: '12px 20px',
+                  color: importZipFile ? '#000' : 'var(--color-text-muted)',
+                  fontWeight: 600, cursor: importZipFile ? 'pointer' : 'default',
+                  opacity: importing ? 0.6 : 1,
+                }}
+              >
+                {importing ? '导入中...' : '导入'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   )
 }

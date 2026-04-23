@@ -543,8 +543,42 @@ async def root():
 
 @app.get("/health")
 async def health():
-    """健康检查端点"""
-    return {"status": "healthy"}
+    """健康检查端点 - 返回详细服务状态"""
+    # 检查 GPU 状态
+    gpu_status = {"available": False, "memory_total": 0, "memory_used": 0}
+    try:
+        import torch
+        if torch.cuda.is_available():
+            gpu_status["available"] = True
+            gpu_status["memory_total"] = torch.cuda.get_device_properties(0).total_memory if torch.cuda.device_count() > 0 else 0
+            gpu_status["memory_used"] = torch.cuda.memory_allocated(0) if torch.cuda.device_count() > 0 else 0
+    except:
+        pass
+
+    # 检查模型加载状态
+    model_status = {"loaded_count": len(models), "models": []}
+    for path, model in models.items():
+        model_status["models"].append({
+            "path": path,
+            "loaded": model is not None
+        })
+
+    # 检查摄像头连接状态（WebSocket 连接数，无法直接获取）
+    camera_status = {"total": len(cameras), "connected": 0}
+
+    # 判断整体状态
+    status = "healthy"
+    if gpu_status["available"] and gpu_status["memory_used"] / max(gpu_status["memory_total"], 1) > 0.9:
+        status = "degraded"  # GPU 内存接近耗尽
+    # 注意：模型按需加载，没有预加载模型不代表服务不可用
+
+    return {
+        "status": status,
+        "service": "detection-api",
+        "gpu": gpu_status,
+        "models": model_status,
+        "cameras": camera_status
+    }
 
 # ----- 摄像头管理 -----
 

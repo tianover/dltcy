@@ -23,6 +23,13 @@ import os, uuid, shutil, json, time  # 标准库
 from pathlib import Path            # 路径处理
 from typing import Optional, List   # 类型注解
 
+# Patch Starlette MultiPartParser to increase max_files limit before FastAPI loads
+import starlette.formparsers
+_orig_MultiPartParser_init = starlette.formparsers.MultiPartParser.__init__
+def _patched_MultiPartParser_init(self, *args, max_files: int | float = 5000, **kwargs):
+    _orig_MultiPartParser_init(self, *args, max_files=max_files, **kwargs)
+starlette.formparsers.MultiPartParser.__init__ = _patched_MultiPartParser_init
+
 from fastapi import FastAPI, UploadFile, File, HTTPException, BackgroundTasks, Form, Depends  # FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse  # 文件响应
@@ -211,8 +218,52 @@ app.add_middleware(
 
 @app.get("/health")
 def health():
-    """健康检查端点"""
-    return {"status": "healthy", "service": "training-api"}
+    """健康检查端点 - 返回详细服务状态"""
+    # 检查 Redis 连接
+    redis_status = {"connected": False, "url": REDIS_URL}
+    try:
+        import redis
+        r = redis.from_url(REDIS_URL, socket_connect_timeout=2)
+        r.ping()
+        redis_status["connected"] = True
+    except Exception as e:
+        redis_status["error"] = str(e)
+
+    # 检查 Celery Worker 状态
+    celery_status = {"available": False, "workers": 0}
+    try:
+        inspect = celery_app.control.inspect(timeout=2.0)
+        stats = inspect.stats()
+        if stats:
+            celery_status["available"] = True
+            celery_status["workers"] = len(stats)
+    except Exception as e:
+        celery_status["error"] = str(e)
+
+    # 检查磁盘空间
+    disk_status = {"free_bytes": 0, "total_bytes": 0}
+    try:
+        import shutil
+        disk = shutil.disk_usage(DATA_ROOT)
+        disk_status["free_bytes"] = disk.free
+        disk_status["total_bytes"] = disk.total
+    except:
+        pass
+
+    # 判断整体状态
+    status = "healthy"
+    if not redis_status["connected"]:
+        status = "degraded"  # Redis 不可用
+    if not celery_status["available"]:
+        status = "degraded"  # Celery worker 不可用
+
+    return {
+        "status": status,
+        "service": "training-api",
+        "redis": redis_status,
+        "celery": celery_status,
+        "disk": disk_status
+    }
 
 # ==================== 数据模型 ====================
 
@@ -253,6 +304,7 @@ async def upload_dataset(
     images: List[UploadFile] = File(..., description="图像文件"),
     labels: List[UploadFile] = File(..., description="YOLO标注文件"),
     name: str = Form("dataset"),
+    dataset_id: Optional[str] = Form(None, description="可选，用于分批追加文件到已有数据集"),
 ):
     """
     上传数据集
@@ -267,6 +319,7 @@ async def upload_dataset(
         images: 图像文件列表（支持jpg/png等格式）
         labels: YOLO格式标注文件列表
         name: 数据集名称
+        dataset_id: 可选，用于分批追加文件到已有数据集
 
     Returns:
         DatasetMeta: 数据集元数据
@@ -275,15 +328,26 @@ async def upload_dataset(
     if not images or not labels:
         raise HTTPException(status_code=422, detail="图片或标注文件不能为空")
 
-    # 生成唯一数据集ID
-    dataset_id = str(uuid.uuid4())[:8]
-    ds_path = DATASETS_ROOT / dataset_id
+    # 目录路径
+    ds_path = DATASETS_ROOT / dataset_id if dataset_id else None
+    img_path = None
+    lbl_path = None
 
-    # 创建目录结构
-    img_path = ds_path / "images" / "train"   # 训练图像
-    lbl_path = ds_path / "labels" / "train"   # 训练标注
-    img_path.mkdir(parents=True, exist_ok=True)
-    lbl_path.mkdir(parents=True, exist_ok=True)
+    if dataset_id is None:
+        # 原有逻辑：创建新 dataset
+        dataset_id = str(uuid.uuid4())[:8]
+        ds_path = DATASETS_ROOT / dataset_id
+        img_path = ds_path / "images" / "train"
+        lbl_path = ds_path / "labels" / "train"
+        img_path.mkdir(parents=True, exist_ok=True)
+        lbl_path.mkdir(parents=True, exist_ok=True)
+    else:
+        # 分批追加：复用已有 dataset 目录
+        ds_path = DATASETS_ROOT / dataset_id
+        if not ds_path.exists():
+            raise HTTPException(status_code=404, detail=f"数据集 {dataset_id} 不存在")
+        img_path = ds_path / "images" / "train"
+        lbl_path = ds_path / "labels" / "train"
 
     # 保存图像文件
     for f in images:
@@ -297,21 +361,23 @@ async def upload_dataset(
         with dest.open("wb") as fh:
             fh.write(await f.read())
 
-    # 生成YAML配置文件（包含80原始类 + 用户类）
-    _write_yaml(ds_path, dataset_id)
+    # 仅在第一批（新建 dataset）时执行初始化操作
+    is_first_batch = not (ds_path / "meta.json").exists()
 
-    # 转换标注文件的类别索引（0,1,2 -> 80,81,82）
-    _convert_label_indices(ds_path)
+    if is_first_batch:
+        # 生成YAML配置文件（包含80原始类 + 用户类）
+        _write_yaml(ds_path, dataset_id)
+        # 转换标注文件的类别索引（0,1,2 -> 80,81,82）
+        _convert_label_indices(ds_path)
+        # 创建验证集（从训练集划分10%）
+        _split_validation(ds_path)
 
-    # 创建验证集（从训练集划分10%）
-    _split_validation(ds_path)
-
-    # 保存元数据
+    # 保存/更新元数据
     meta = DatasetMeta(
         id=dataset_id,
         name=name,
-        num_images=len(images),
-        num_labels=len(labels),
+        num_images=len(list(img_path.iterdir())),
+        num_labels=len(list(lbl_path.iterdir())),
         created_at=time.time(),
         version=1,
     )
@@ -353,6 +419,90 @@ def delete_dataset(dataset_id: str):
     # 删除目录
     shutil.rmtree(ds_path)
     return {"message": f"数据集 {dataset_id} 已删除"}
+
+
+@app.get("/datasets/{dataset_id}/contents")
+def get_dataset_contents(dataset_id: str):
+    """
+    获取数据集内容列表
+
+    Args:
+        dataset_id: 数据集ID
+
+    Returns:
+        数据集包含的图片和标注文件列表
+    """
+    ds_path = DATASETS_ROOT / dataset_id
+    if not ds_path.exists():
+        raise HTTPException(status_code=404, detail="数据集不存在")
+
+    images = []
+    labels = []
+
+    # 遍历 images 和 labels 目录
+    for split in ["train", "val"]:
+        img_dir = ds_path / "images" / split
+        lbl_dir = ds_path / "labels" / split
+
+        if img_dir.exists():
+            for f in sorted(img_dir.iterdir()):
+                if f.suffix.lower() in ['.jpg', '.jpeg', '.png']:
+                    images.append({"filename": f.name, "split": split})
+
+        if lbl_dir.exists():
+            for f in sorted(lbl_dir.iterdir()):
+                if f.suffix == '.txt':
+                    labels.append({"filename": f.name, "split": split})
+
+    return {"images": images, "labels": labels}
+
+
+@app.get("/datasets/{dataset_id}/images/{split}/{filename}")
+def get_dataset_image(dataset_id: str, split: str, filename: str):
+    """
+    获取数据集中的图片文件
+
+    Args:
+        dataset_id: 数据集ID
+        split: 数据集划分（train/val）
+        filename: 文件名
+
+    Returns:
+        图片文件
+    """
+    ds_path = DATASETS_ROOT / dataset_id
+    if not ds_path.exists():
+        raise HTTPException(status_code=404, detail="数据集不存在")
+
+    img_path = ds_path / "images" / split / filename
+    if not img_path.exists():
+        raise HTTPException(status_code=404, detail="图片文件不存在")
+
+    return FileResponse(img_path)
+
+
+@app.get("/datasets/{dataset_id}/labels/{split}/{filename}")
+def get_dataset_label(dataset_id: str, split: str, filename: str):
+    """
+    获取数据集中的标注文件
+
+    Args:
+        dataset_id: 数据集ID
+        split: 数据集划分（train/val）
+        filename: 文件名
+
+    Returns:
+        标注文件内容
+    """
+    ds_path = DATASETS_ROOT / dataset_id
+    if not ds_path.exists():
+        raise HTTPException(status_code=404, detail="数据集不存在")
+
+    lbl_path = ds_path / "labels" / split / filename
+    if not lbl_path.exists():
+        raise HTTPException(status_code=404, detail="标注文件不存在")
+
+    return FileResponse(lbl_path, media_type="text/plain")
 
 
 # YOLO11 原始80类（用于保留预训练知识）
