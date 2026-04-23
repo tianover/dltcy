@@ -1,24 +1,71 @@
+# Python
 __pycache__
 *.py[cod]
 *.egg-info
 .eggs
+*.egg
+.pytest_cache
+.coverage
+htmlcov/
+
+# Git
 .git
 .gitignore
+.gitattributes
+
+# Environment
 .env
 .env.*
+!.env.example
+
+# Node
 node_modules/
+npm-debug.log*
+yarn-error.log
+
+# Build outputs
 dist/
 build/
 .vite/
 .cache/
-*.db
-*.db-journal
-data/alert_images/
-data/annotation/
-data/datasets/
-data/models/original/*.pt
-data/models/original/*.pth
-coverage/
 *.log
+
+# IDE
+.idea/
+.vscode/
+*.swp
+*.swo
+*~
+
+# OS
 .DS_Store
 Thumbs.db
+
+# Data (mount as volume instead)
+data/
+runs/
+*.db
+*.db-journal
+
+# Model files (download at runtime or mount as volume)
+*.pt
+*.pth
+*.onnx
+*.tflite
+
+# Docker
+Dockerfile*
+docker-compose*.yml
+.dockerignore
+
+# Deploy configs
+deploy/
+deploy_test/
+
+# Docs
+*.md
+!requirements.txt
+
+# Test
+tests/
+test/

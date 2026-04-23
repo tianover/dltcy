@@ -10,7 +10,7 @@ services:
     environment:
       POSTGRES_DB: teatheft
       POSTGRES_USER: teatheft
-      POSTGRES_PASSWORD: changeme
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-changeme}
     volumes:
       - pg_data:/var/lib/postgresql/data
     ports: ["5432:5432"]
@@ -35,8 +35,8 @@ services:
     image: minio/minio
     command: server /data --console-address ":9001"
     environment:
-      MINIO_ROOT_USER: minioadmin
-      MINIO_ROOT_PASSWORD: minioadmin
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER:-minioadmin}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:-minioadmin}
     volumes:
       - minio_data:/data
     ports: ["9000:9000", "9001:9001"]
@@ -58,10 +58,10 @@ services:
     environment:
       REDIS_URL: redis://redis:6379/0
       DATA_ROOT: /data
-      DATABASE_URL: postgresql://teatheft:changeme@postgres:5432/teatheft
+      DATABASE_URL: postgresql://teatheft:${POSTGRES_PASSWORD:-changeme}@postgres:5432/teatheft
       MINIO_ENDPOINT: http://minio:9000
-      MINIO_ACCESS_KEY: minioadmin
-      MINIO_SECRET_KEY: minioadmin
+      MINIO_ACCESS_KEY: ${MINIO_ROOT_USER:-minioadmin}
+      MINIO_SECRET_KEY: ${MINIO_ROOT_PASSWORD:-minioadmin}
       MINIO_BUCKET: models
       JWT_SECRET: ${JWT_SECRET:-your-secret-key-change-in-production}
       JWT_ENABLED: ${JWT_ENABLED:-false}
@@ -92,8 +92,8 @@ services:
       REDIS_URL: redis://redis:6379/0
       DATA_ROOT: /data
       MINIO_ENDPOINT: http://minio:9000
-      MINIO_ACCESS_KEY: minioadmin
-      MINIO_SECRET_KEY: minioadmin
+      MINIO_ACCESS_KEY: ${MINIO_ROOT_USER:-minioadmin}
+      MINIO_SECRET_KEY: ${MINIO_ROOT_PASSWORD:-minioadmin}
       MINIO_BUCKET: models
     volumes:
       - model_data:/data
@@ -106,7 +106,7 @@ services:
         reservations:
           devices:
             - driver: nvidia
-              count: 1
+              count: ${GPU_COUNT:-1}
               capabilities: [gpu]
 
   detection-api:
@@ -137,7 +137,7 @@ services:
         reservations:
           devices:
             - driver: nvidia
-              count: 1
+              count: ${GPU_COUNT:-1}
               capabilities: [gpu]
 
   # ─── Frontend ──────────────────────────────────────────────────────────────

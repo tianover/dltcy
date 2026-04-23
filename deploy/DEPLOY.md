@@ -49,12 +49,16 @@ cd dltcy
 
 ### 2.2 配置环境变量（可选）
 
-环境变量可通过 `.env` 文件或 `docker-compose.yml` 中的 `${VAR:-default}` 语法设置。
-
 ```bash
-# .env 示例（可选）
+# .env 示例
+cat > .env << EOF
+POSTGRES_PASSWORD=your_secure_password
 JWT_SECRET=your-secure-jwt-secret
 JWT_ENABLED=false
+MINIO_ROOT_USER=minioadmin
+MINIO_ROOT_PASSWORD=minioadmin
+GPU_COUNT=1
+EOF
 ```
 
 ### 2.3 构建并启动所有服务
@@ -101,14 +105,12 @@ docker compose up -d
 
 ### 2.7 镜像导出与迁移
 
-生产环境构建的镜像可导出为压缩包，便于离线部署到其他机器。
-
 #### 导出镜像
 
 ```bash
 cd deploy
 
-# 导出所有服务镜像（包含基础镜像）
+# 导出所有服务镜像
 docker save -o dltcy_images.tar \
   deploy-training-api:latest \
   deploy-celery-worker:latest \
@@ -118,7 +120,7 @@ docker save -o dltcy_images.tar \
   postgres:16-alpine \
   minio/minio:latest
 
-# 或压缩导出（推荐，节省传输时间）
+# 压缩导出（推荐）
 docker save -o dltcy_images.tar \
   deploy-training-api:latest \
   deploy-celery-worker:latest \
@@ -132,17 +134,10 @@ docker save -o dltcy_images.tar \
 #### 导入镜像
 
 ```bash
-# 解压并导入（如使用压缩版本）
+# 解压并导入
 gunzip -c dltcy_images.tar.gz | docker load
-
-# 或直接导入
+# 或
 docker load -i dltcy_images.tar
-```
-
-#### 验证导入
-
-```bash
-docker images | grep -E "(deploy|redis|postgres|minio)"
 ```
 
 ---
@@ -197,8 +192,6 @@ npm run preview -- --host 0.0.0.0 --port 3000
 
 ### 3.5 服务看门狗 (自动重启)
 
-使用看门狗脚本自动监控并重启服务：
-
 ```bash
 # 创建日志目录
 mkdir -p logs
@@ -213,7 +206,7 @@ pkill -f watchdog.sh
 看门狗脚本 (`scripts/watchdog.sh`) 会自动：
 - 每 10 秒检查一次服务状态
 - 检测到服务离线时自动重启
-- 将日志写入 `logs/watchdog.log`
+- 将日志写入 `scripts/logs/watchdog.log`
 
 监控的服务：
 - 训练 API (端口 8000)
@@ -221,8 +214,6 @@ pkill -f watchdog.sh
 - Celery Worker
 
 ### 3.6 环境变量
-
-手动部署时需设置以下环境变量：
 
 | 变量 | 默认值 | 说明 |
 |------|--------|------|
@@ -247,62 +238,24 @@ pkill -f watchdog.sh
 nvidia-smi
 ```
 
-输出示例:
-```
-+-----------------------------------------------------------------------------+
-| NVIDIA-SMI 525.105.17   Driver Version: 525.105.17   CUDA Version: 12.0             |
-|-------------------------------+----------------------+----------------------+
-| GPU  Name        Persistence-M| Bus-Id        Disp.A | Volatile Uncorr. ECC |
-| Fan  Temp  Perf  Pwr:Usage/Cap|         Memory-Usage | GPU-Util  Compute M. |
-|===============================+======================+======================|
-|   0  NVIDIA GeForce ...  Off  | 00000000:01:00.0 Off |                  N/A |
-| 30%   45C    P8    17W / 120W|      1MiB /  8192MiB |      0%      Default |
-+-------------------------------+----------------------+----------------------+
-```
-
 ### 4.2 NVIDIA Container Toolkit 验证
 
 ```bash
-# 检查驱动
-nvidia-smi
-
 # 验证 Docker GPU 支持
 docker run --rm --gpus all nvidia/cuda:12.0-base nvidia-smi
 ```
 
 ### 4.3 Docker Compose GPU 配置
 
-GPU 支持已配置在 `docker-compose.yml` 的 `celery-worker` 和 `detection-api` 服务中：
+GPU 数量可通过 `GPU_COUNT` 环境变量配置：
 
-```yaml
-# docker-compose.yml（已配置）
-services:
-  celery-worker:
-    build:
-      context: ..
-      dockerfile: deploy/Dockerfile.backend
-    deploy:
-      resources:
-        reservations:
-          devices:
-            - driver: nvidia
-              count: 1
-              capabilities: [gpu]
-
-  detection-api:
-    build:
-      context: ..
-      dockerfile: deploy/Dockerfile.backend
-    deploy:
-      resources:
-        reservations:
-          devices:
-            - driver: nvidia
-              count: 1
-              capabilities: [gpu]
+```bash
+GPU_COUNT=2 docker compose up -d
 ```
 
-> **注意**：GPU 部署需要宿主机已安装 NVIDIA Driver 和 `nvidia-container-toolkit`。无 GPU 环境需注释掉 `deploy.resources` 配置块。
+默认配置使用 1 个 GPU。GPU 支持已配置在 `celery-worker` 和 `detection-api` 服务中。
+
+> **注意**：GPU 部署需要宿主机已安装 NVIDIA Driver 和 `nvidia-container-toolkit`。无 GPU 环境需设置 `GPU_COUNT=0`。
 
 ---
 
@@ -403,22 +356,6 @@ apt install certbot python3-certbot-nginx
 certbot --nginx -d your-domain.com
 ```
 
-### 5.4 日志配置
-
-```bash
-# /etc/logrotate.d/dltcy
-/var/log/dltcy/*.log {
-    daily
-    rotate 30
-    compress
-    delaycompress
-    missingok
-    notifempty
-    create 0640 www-data www-data
-}
-```
-```
-
 ---
 
 ## 6. 服务检查
@@ -463,17 +400,8 @@ ffmpeg -i rtsp://admin:123456@192.168.1.64:554/Streaming/Channels/101 -t 5 -f nu
 nvidia-smi
 
 # 测试 YOLO GPU 推理
-python3 -c "from ultralytics import YOLO; m = YOLO('data/models/original/yolo11n.pt'); print(m.device)"
+python3 -c "from ultralytics import YOLO; m = YOLO('yolo11n.pt'); print(m.device)"
 ```
-
-### 6.5 日志位置
-
-| 服务 | 日志方式 |
-|------|---------|
-| 所有 Docker 服务 | `docker compose logs [service]` |
-| PostgreSQL | `docker compose logs postgres` |
-| MinIO | `docker compose logs minio` |
-| 手动运行的后端 | 终端 stdout |
 
 ---
 
@@ -490,7 +418,7 @@ docker compose exec postgres pg_dump -U teatheft teatheft > backup_$(date +%Y%m%
 # 模型文件和数据备份
 tar -czvf dltcy_data_$(date +%Y%m%d).tar.gz data/
 
-# MinIO bucket 备份（使用 mc 客户端）
+# MinIO bucket 备份
 mc mirror minio/models minio_backups/
 ```
 
@@ -511,7 +439,7 @@ cd deploy
 # 容器资源使用
 docker stats
 
-# GPU 使用（需 nvidia-smi）
+# GPU 使用
 watch -n 1 nvidia-smi
 
 # Celery 任务队列深度
@@ -540,9 +468,6 @@ nvidia-smi
 
 # 验证 Docker GPU 支持
 docker run --rm --gpus all nvidia/cuda:12.0-base nvidia-smi
-
-# 确认 nvidia-container-toolkit 已安装
-dpkg -l | grep nvidia-container
 ```
 
 ### 8.3 数据库连接失败
@@ -555,103 +480,29 @@ docker compose logs postgres
 
 # 测试连接
 docker compose exec postgres psql -U teatheft -d teatheft
-
-# 重建数据库
-docker compose down -v
-docker compose up -d postgres
 ```
 
-### 8.4 前端无法访问
+### 8.4 训练任务立即失败 (C3k2 模块错误)
 
-```bash
-cd deploy
-
-# 检查容器是否运行
-docker compose ps frontend
-
-# 查看前端日志
-docker compose logs frontend
-
-# 检查 nginx 配置是否正确挂载
-docker compose exec frontend cat /etc/nginx/nginx.conf
-```
-
-### 8.5 MinIO 无法访问
-
-```bash
-cd deploy
-
-# 检查 MinIO 日志
-docker compose logs minio
-
-# 访问 MinIO Console: http://localhost:9001
-# 默认账号密码: minioadmin / minioadmin
-```
-
-### 8.6 训练任务立即失败 (C3k2 模块错误)
-
-**错误信息**:
-```
-Can't get attribute 'C3k2' on <module 'ultralytics.nn.modules.block'
-```
-
-**原因**: ultralytics 版本与预训练模型不兼容。预训练模型使用新版 ultralytics (8.3.0+) 创建，但当前安装的是旧版本。
+**错误信息**: `Can't get attribute 'C3k2' on <module 'ultralytics.nn.modules.block'`
 
 **解决方案**:
 ```bash
 pip install "ultralytics>=8.3.0"
 ```
 
-### 8.7 训练任务立即失败 (polars 模块错误)
+### 8.5 训练任务立即失败 (polars 模块错误)
 
-**错误信息**:
-```
-No module named 'polars'
-```
+**错误信息**: `No module named 'polars'`
 
 **解决方案**:
 ```bash
 pip install polars ultralytics-thop
 ```
 
-### 8.8 训练状态显示成功但模型文件未生成
+### 8.6 依赖安装顺序
 
-**排查步骤**:
-
-1. 检查 Celery worker 日志:
-```bash
-# 查看 worker 输出
-ps aux | grep celery
-cat /path/to/celery/output.log | grep -E "(error|succeeded|FAILED)"
-```
-
-2. 常见失败原因:
-   - 依赖缺失 (参考 8.6、8.7)
-   - 数据集标注文件坐标超出 [0,1] 范围
-   - 磁盘空间不足
-   - GPU 不可用或内存不足
-
-3. 重新启动 Celery worker:
-```bash
-pkill -f "celery.*worker"
-celery -A training_pipeline.celery_app worker --loglevel=info --concurrency=1
-```
-
-### 8.9 pip 安装依赖时哈希校验失败
-
-**错误信息**:
-```
-ERROR: THESE PACKAGES DO NOT MATCH THE HASHES FROM THE REQUIREMENTS FILE.
-```
-
-**解决方案**: 使用 `--no-deps` 标志跳过依赖检查:
-```bash
-pip install --no-deps --no-cache-dir -r requirements.txt
-```
-
-### 8.10 依赖安装顺序
-
-如果遇到各种模块缺失错误，建议按以下顺序安装核心依赖:
+如果遇到各种模块缺失错误，建议按以下顺序安装：
 
 ```bash
 pip install --no-cache-dir \
@@ -661,28 +512,17 @@ pip install --no-cache-dir \
   "ultralytics>=8.3.0" \
   opencv-python-headless==4.9.0.80 \
   pydantic==2.7.1 \
-  "pydantic-core==2.18.2" \
   sqlalchemy==2.0.30 \
   boto3==1.34.0 \
-  "botocore>=1.34.0,<1.35.0" \
-  "s3transfer>=0.9.0,<0.10.0" \
   websockets==12.0 \
   python-multipart==0.0.9 \
   redis==5.0.4 \
   PyJWT \
   polars \
-  ultralytics-thop \
-  annotated-types \
-  httpx \
-  starlette \
-  jinja2 \
-  orjson \
-  ujson \
-  email_validator \
-  fastapi-cli
+  ultralytics-thop
 ```
 
 ---
 
-*文档版本: v1.3*
-*最后更新: 2026-04-19*
+*文档版本: v2.0*
+*最后更新: 2026-04-23*

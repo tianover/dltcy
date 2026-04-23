@@ -21,6 +21,9 @@ uvicorn live_detection:app --host 0.0.0.0 --port 8001 --reload  # 检测 API
 uvicorn training_pipeline:app --host 0.0.0.0 --port 8000 --reload  # 训练 API
 celery -A training_pipeline.celery_app worker --loglevel=info --concurrency=1  # Celery Worker
 
+# 服务看门狗（自动监控并重启后端服务）
+mkdir -p logs && ./scripts/watchdog.sh
+
 # 生产构建
 npm run build   # 前端打包到 dist/
 npm run preview # 预览打包结果
@@ -36,8 +39,10 @@ docker compose down                     # 停止服务
 ## 架构
 
 ### Vite 代理配置 (`vite.config.js`)
-- `/api/*` → `http://localhost:8000` (训练 API，路径重写去除 /api 前缀)
-- `/detection/*` → `http://localhost:8001` (检测 API，路径重写去除 /detection 前缀，**WebSocket 已启用**)
+- `/api/*` → `http://localhost:8000` (训练 API，**路径重写去除 /api 前缀**)
+- `/detection/*` → `http://localhost:8001` (检测 API，**路径重写去除 /detection 前缀**，WebSocket 已启用)
+
+**重要**: 前端请求 `/api/health` 会转发到 `http://localhost:8000/health`（无 `/api` 前缀）
 
 ### 后端职责
 - **检测 API (8001)**: 摄像头管理、报警历史、离线视频/图片分析；`/ws/{camera_id}` WebSocket 推送 base64 编码检测帧
@@ -68,6 +73,11 @@ YOLO 文本格式: `类别索引 x_center y_center width height` (归一化坐�
 - 帧采样间隔 `FRAME_SKIP=3`，每隔3帧检测一次
 - 摄像头通过 WebSocket 连接时加载模型，断开时释放
 
+### 认证机制 (`auth_middleware.py`)
+- JWT 认证可通过 `JWT_ENABLED=true/false` 环境变量开启/关闭（默认关闭）
+- `JWT_SECRET` 环境变量设置密钥（默认: `your-secret-key-change-in-production`）
+- 认证禁用时，所有请求视为匿名用户
+
 ## Docker 部署
 
 ### 服务架构
@@ -94,5 +104,21 @@ YOLO 文本格式: `类别索引 x_center y_center width height` (归一化坐�
 | `live_detection.py` | 检测后端：WebSocket 流处理、OpenCV 帧读取、YOLO 推理 |
 | `training_pipeline.py` | 训练后端：数据集管理、Celery 任务、MinIO 上传 |
 | `auth_middleware.py` | 训练 API 的认证中间件 |
+| `scripts/watchdog.sh` | 服务看门狗脚本，自动监控并重启后端服务 |
 | `src/App.jsx` | 前端根组件，Tab 导航，健康状态轮询 |
 | `src/components/` | 5个主要功能组件 |
+
+## 重要代码模式
+
+### 文件上传限制补丁
+`training_pipeline.py` 开头有一个 Starlette MultiPartParser 补丁，将 max_files 从默认 1000 提升到 5000：
+
+```python
+import starlette.formparsers
+_orig_MultiPartParser_init = starlette.formparsers.MultiPartParser.__init__
+def _patched_MultiPartParser_init(self, *args, max_files: int | float = 5000, **kwargs):
+    _orig_MultiPartParser_init(self, *args, max_files=max_files, **kwargs)
+starlette.formparsers.MultiPartParser.__init__ = _patched_MultiPartParser_init
+```
+
+此补丁必须在 FastAPI 导入前执行，否则不生效。
