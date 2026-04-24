@@ -11,27 +11,15 @@ const DEFAULT_LABEL_NAMES = {
   object: '目标',
 }
 
-let LABEL_NAMES = DEFAULT_LABEL_NAMES
-
-async function loadCategories() {
-  try {
-    const res = await fetch(`${API_BASE}/categories`)
-    if (res.ok) {
-      const data = await res.json()
-      if (data.labels) {
-        const names = {}
-        data.labels.forEach(label => {
-          names[label] = label
-        })
-        LABEL_NAMES = names
-      }
-    }
-  } catch (e) {
-    console.warn('加载类别失败:', e)
+function buildLabelNames(labels) {
+  const names = { ...DEFAULT_LABEL_NAMES }
+  if (labels) {
+    labels.forEach(label => {
+      names[label] = label
+    })
   }
+  return names
 }
-
-loadCategories()
 
 const styles = {
   page: { padding: 24, margin: '0 auto', maxHeight: 'calc(100vh - 140px)', overflowY: 'auto', width: '100%', display: 'flex', flexDirection: 'column' },
@@ -68,6 +56,7 @@ export default function AlertHistory() {
   const [alerts, setAlerts] = useState([])
   const [stats, setStats] = useState({ total: 0, by_label: {} })
   const [cameras, setCameras] = useState([])
+  const [labelNames, setLabelNames] = useState(DEFAULT_LABEL_NAMES)
   const [filterLabel, setFilterLabel] = useState('')
   const [filterCamera, setFilterCamera] = useState('')
   const [selectedImage, setSelectedImage] = useState(null)
@@ -95,6 +84,18 @@ export default function AlertHistory() {
       .then(data => {
         if (data.cameras) {
           setCameras(data.cameras)
+        }
+      })
+      .catch(() => {})
+  }, [])
+
+  // 加载类别配置
+  useEffect(() => {
+    fetch(`${API_BASE}/categories`)
+      .then(res => res.json())
+      .then(data => {
+        if (data.labels) {
+          setLabelNames(buildLabelNames(data.labels))
         }
       })
       .catch(() => {})
@@ -238,7 +239,7 @@ export default function AlertHistory() {
                 )}
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: 4 }}>
                   <div style={{ ...styles.tag, background: '#00f5ff20', color: '#00f5ff' }}>
-                    {LABEL_NAMES[alert.label] || alert.label}
+                    {labelNames[alert.label] || alert.label}
                   </div>
                   <span style={{ fontSize: 11, color: '#00f5ff', fontWeight: 600 }}>
                     {(alert.confidence * 100).toFixed(1)}%

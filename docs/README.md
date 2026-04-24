@@ -34,7 +34,7 @@
 
 ```bash
 # 终端 1: 前端 (端口 3000)
-cd /Volumes/Work/IDE/app/dltcy
+cd dltcy
 npm run dev
 # 访问 http://localhost:3000
 

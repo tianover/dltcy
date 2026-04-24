@@ -143,6 +143,10 @@ def init_alerts_table():
             image_path TEXT
         )
     """)
+    # 创建索引以提高查询性能
+    cursor.execute("CREATE INDEX IF NOT EXISTS idx_alerts_camera_id ON alerts(camera_id)")
+    cursor.execute("CREATE INDEX IF NOT EXISTS idx_alerts_timestamp ON alerts(timestamp)")
+    cursor.execute("CREATE INDEX IF NOT EXISTS idx_alerts_label ON alerts(label)")
     conn.commit()
     conn.close()
 

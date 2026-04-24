@@ -315,8 +315,10 @@ export default function TrainingPlatform() {
 
   const downloadModel = async (modelPath) => {
     try {
-      // 从路径中提取模型ID (例如: runs/detect/data/models/b01f17f9/weights/best.pt -> b01f17f9)
-      const modelId = modelPath.split('/')[4]
+      // 从路径中提取模型ID (例如: data/models/b01f17f9/weights/best.pt -> b01f17f9)
+      const parts = modelPath.split('/')
+      const modelIdx = parts.findIndex(p => p === 'models')
+      const modelId = parts[modelIdx + 1]
       const res = await fetch(`${TRAINING_API}/models/${modelId}/download`)
       if (res.ok) {
         const blob = await res.blob()
@@ -932,7 +934,7 @@ export default function TrainingPlatform() {
                 }}>
                   <div>
                     <div style={{ fontWeight: 500, color: 'var(--color-text-primary)' }}>
-                      {`model_${m.path.split('/')[4]}`}
+                      {(() => { const parts = m.path.split('/'); const idx = parts.findIndex(p => p === 'models'); return `model_${parts[idx + 1]}`; })()}
                     </div>
                     <div style={{ fontSize: 12, color: 'var(--color-text-muted)' }}>
                       {m.modified ? new Date(m.modified * 1000).toLocaleString('zh-CN', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' }) : ''} {m.size_mb ? `| ${m.size_mb} MB` : ''}
@@ -948,8 +950,8 @@ export default function TrainingPlatform() {
                     <button
                       onClick={() => {
                         const parts = m.path.split('/')
-                        // runs/detect/data/models/<modelId>/weights/best.pt
-                        const modelId = parts[4]
+                        const modelIdx = parts.findIndex(p => p === 'models')
+                        const modelId = parts[modelIdx + 1]
                         if (confirm(`确定要删除模型 "${modelId}" 吗？`)) {
                           deleteModel(modelId)
                         }

@@ -616,6 +616,23 @@ def _convert_label_indices(ds_path: Path):
                 print(f"转换标注文件失败 {lbl_file}: {e}")
 
 
+def _find_detection_head(model_obj):
+    """
+    动态查找 YOLO 模型的检测头
+
+    Args:
+        model_obj: YOLO 模型对象
+
+    Returns:
+        检测头索引和检测头对象
+    """
+    from ultralytics.nn.modules import Detect
+    for i, module in enumerate(model_obj.model):
+        if isinstance(module, Detect):
+            return i, module
+    raise ValueError("未找到 Detect 检测头")
+
+
 def _modify_model_for_new_classes(model, num_new_classes: int):
     """
     修改YOLO11模型的检测头，支持新增类别，同时保留原80类的检测能力
@@ -638,15 +655,15 @@ def _modify_model_for_new_classes(model, num_new_classes: int):
     num_original_classes = 80
     num_total_classes = num_original_classes + num_new_classes
 
-    # YOLO11 检测头结构: model.model[23] (Detect)
-    # cv2: bbox + objectness 输出
-    # cv3: class predictions 输出
-    # 每个检测尺度 (cv3[i]) 有3个输出分支:
-    #   - cv3[i][0]: 1x1 conv 输出 num_classes
-    #   - cv3[i][1]: 3x3 dwconv + 1x1 conv 输出 num_classes
-    #   - cv3[i][2]: 1x1 conv 输出 num_classes
-
-    detect_head = model_obj.model[23]  # YOLO11 的检测头
+    # 动态查找检测头
+    try:
+        detect_idx, detect_head = _find_detection_head(model_obj)
+        print(f"动态检测到检测头在索引 {detect_idx}")
+    except ValueError:
+        # 后备方案：使用硬编码索引（适用于 YOLO11 早期版本）
+        detect_idx = 23
+        detect_head = model_obj.model[detect_idx]
+        print(f"使用后备检测头索引 {detect_idx}")
 
     print(f"修改YOLO11检测头: {num_original_classes}类 -> {num_total_classes}类")
 
@@ -794,26 +811,20 @@ def training_status(task_id: str):
             logs=logs,
         )
     if task_state == "SUCCESS":
+        result_data = {}
         try:
-            result_data = {}
             if result.result:
                 if isinstance(result.result, dict):
                     result_data = result.result
                 elif isinstance(result.result, str):
                     # 尝试解析JSON
                     import json as json_module
-                    try:
-                        result_data = json_module.loads(result.result)
-                    except:
-                        pass
+                    result_data = json_module.loads(result.result)
         except Exception as e:
-            result_data = {}
             print(f"获取结果失败: {e}")
 
-        total_epochs = None
-        if isinstance(result_data, dict):
-            total_epochs = result_data.get("total_epochs")
-            model_path = result_data.get("model_path", "")
+        total_epochs = result_data.get("total_epochs") if isinstance(result_data, dict) else None
+        model_path = result_data.get("model_path", "") if isinstance(result_data, dict) else ""
 
         return TrainStatus(
             task_id=task_id,
@@ -853,19 +864,23 @@ def list_models():
         模型列表（按修改时间倒序）
     """
     models = []
-    # YOLO 会保存到 runs/detect/data/models/<run_id>/weights/
-    runs_detect_path = Path("runs/detect") / str(MODELS_ROOT)
-    if runs_detect_path.exists():
-        for m in runs_detect_path.glob("**/best.pt"):
-            try:
-                if m.exists():
-                    models.append({
-                        "path": str(m),
-                        "size_mb": round(m.stat().st_size / 1e6, 1),
-                        "modified": m.stat().st_mtime,
-                    })
-            except FileNotFoundError:
-                continue
+    # 搜索所有可能的模型保存路径
+    search_paths = [
+        MODELS_ROOT,  # data/models (直接路径)
+        Path("runs/detect") / MODELS_ROOT,  # runs/detect/data/models (YOLO 默认路径)
+    ]
+    for search_base in search_paths:
+        if search_base.exists():
+            for m in search_base.glob("**/best.pt"):
+                try:
+                    if m.exists():
+                        models.append({
+                            "path": str(m),
+                            "size_mb": round(m.stat().st_size / 1e6, 1),
+                            "modified": m.stat().st_mtime,
+                        })
+                except FileNotFoundError:
+                    continue
     return sorted(models, key=lambda x: x["modified"], reverse=True)
 
 
@@ -1011,9 +1026,17 @@ def delete_model(model_id: str):
     Returns:
         删除结果
     """
-    # YOLO 模型实际保存在 runs/detect/data/models/<run_id>/
-    model_path = Path("runs/detect") / str(MODELS_ROOT) / model_id
-    if not model_path.exists():
+    # 搜索所有可能的模型保存路径
+    search_paths = [
+        MODELS_ROOT / model_id,  # data/models/<run_id>
+        Path("runs/detect") / MODELS_ROOT / model_id,  # runs/detect/data/models/<run_id>
+    ]
+    model_path = None
+    for p in search_paths:
+        if p.exists():
+            model_path = p
+            break
+    if model_path is None:
         raise HTTPException(status_code=404, detail="模型不存在")
 
     # 删除目录
@@ -1032,9 +1055,17 @@ def download_model(model_id: str):
     Returns:
         模型文件下载
     """
-    # YOLO 模型实际保存在 runs/detect/data/models/<run_id>/
-    model_path = Path("runs/detect") / str(MODELS_ROOT) / model_id / "weights" / "best.pt"
-    if not model_path.exists():
+    # 搜索所有可能的模型保存路径
+    search_paths = [
+        MODELS_ROOT / model_id / "weights" / "best.pt",  # data/models/<run_id>/weights/best.pt
+        Path("runs/detect") / MODELS_ROOT / model_id / "weights" / "best.pt",  # runs/detect/data/models/<run_id>/weights/best.pt
+    ]
+    model_path = None
+    for p in search_paths:
+        if p.exists():
+            model_path = p
+            break
+    if model_path is None:
         raise HTTPException(status_code=404, detail="模型不存在")
     return FileResponse(model_path, filename=f"{model_id}_best.pt")
 
@@ -1068,22 +1099,55 @@ def train_model(
         batch: 批次大小
         patience: 早停耐心值
     """
-    try:
-        import torch
-        from ultralytics import YOLO
-        import time
+    import threading
+    import torch
+    from ultralytics import YOLO
+    import time
 
+    # 训练进度状态
+    class TrainingState:
+        epoch = 0
+        total_epochs = epochs
+        running = False
+        logs = []
+
+    state = TrainingState()
+
+    def update_progress(epoch_pct, current_epoch, total_epochs):
+        """更新训练进度"""
+        log_msg = f"Epoch {current_epoch}/{total_epochs} - 进度: {epoch_pct}%"
+        state.logs.append({
+            "time": time.strftime("%H:%M:%S"),
+            "epoch": current_epoch,
+            "message": log_msg,
+        })
+        if len(state.logs) > 50:
+            state.logs[:] = state.logs[-50:]
+        try:
+            self.update_state(
+                state="PROGRESS",
+                meta={
+                    "epoch_pct": epoch_pct,
+                    "current_epoch": current_epoch,
+                    "total_epochs": total_epochs,
+                    "logs": state.logs,
+                },
+            )
+        except:
+            pass
+
+    try:
         # 保存原始torch.load
         _original_torch_load = torch.load
         # 禁用weights_only以加载模型
-        torch.load = lambda *args, **kwargs: _original_torch_load(*args, **{**kwargs, 'weights_only': False})
+        def _patched_torch_load(*args, **kwargs):
+            kwargs.pop('weights_only', None)  # 移除已有的 weights_only 参数
+            return _original_torch_load(*args, weights_only=False, **kwargs)
+        torch.load = _patched_torch_load
 
         yaml_path = DATASETS_ROOT / dataset_id / "dataset.yaml"
         run_id = str(uuid.uuid4())[:8]
         save_dir = MODELS_ROOT / run_id
-
-        # 训练日志列表
-        logs = []
 
         # 加载预训练模型
         # YOLO11 模型命名转换：yolov8n -> yolo11n
@@ -1093,33 +1157,72 @@ def train_model(
             pretrained_path = PRETRAINED_MODELS_ROOT / "yolo11n.pt"
         model = YOLO(str(pretrained_path))
 
-        # 定义回调函数用于跟踪进度
-        def on_epoch_end_callback(trainer):
-            """每个epoch结束后更新进度"""
-            current_epoch = trainer.epoch
-            total_epochs = trainer.epochs
-            pct = int((current_epoch + 1) / total_epochs * 100)
-            log_msg = f"Epoch {current_epoch + 1}/{total_epochs} - 进度: {pct}%"
-            logs.append({
-                "time": time.strftime("%H:%M:%S"),
-                "epoch": current_epoch + 1,
-                "message": log_msg,
-            })
-            if len(logs) > 50:
-                logs[:] = logs[-50:]
+        state.total_epochs = epochs
+        state.running = True
 
-            self.update_state(
-                state="PROGRESS",
-                meta={
-                    "epoch_pct": pct,
-                    "current_epoch": current_epoch + 1,
-                    "total_epochs": total_epochs,
-                    "logs": logs,
-                },
-            )
+        # 备用方案：轮询results.csv获取真实进度（YOLO回调在Celery中可能不触发）
+        import threading
+        import os
+        stop_polling = threading.Event()
+        results_csv_path = [None]  # 用列表以便在线程中修改
+
+        def poll_results_csv():
+            """轮询results.csv获取训练进度"""
+            import time
+            # 等待results.csv出现（最多等待60秒）
+            for _ in range(60):
+                if stop_polling.is_set():
+                    return
+                for candidate in [
+                    str(Path("runs/detect") / str(MODELS_ROOT) / run_id / "results.csv"),
+                    str(save_dir / "results.csv"),
+                ]:
+                    if os.path.exists(candidate):
+                        results_csv_path[0] = candidate
+                        break
+                if results_csv_path[0]:
+                    break
+                time.sleep(1)
+
+            if not results_csv_path[0]:
+                return
+
+            last_known_epoch = 0
+            while not stop_polling.is_set():
+                try:
+                    if not os.path.exists(results_csv_path[0]):
+                        time.sleep(2)
+                        continue
+                    import pandas as pd
+                    df = pd.read_csv(results_csv_path[0])
+                    if not df.empty and 'epoch' in df.columns:
+                        current_epoch = int(df['epoch'].iloc[-1]) + 1
+                        if current_epoch > last_known_epoch:
+                            last_known_epoch = current_epoch
+                            pct = int(current_epoch / epochs * 100)
+                            update_progress(pct, current_epoch, epochs)
+                    time.sleep(5)
+                except Exception:
+                    time.sleep(5)
+                    continue
+
+        polling_thread = threading.Thread(target=poll_results_csv, daemon=True)
+        polling_thread.start()
+
+        # 定义回调函数用于跟踪进度
+        def on_train_epoch_end_callback(trainer):
+            """每个epoch结束后更新进度"""
+            try:
+                current_epoch = getattr(trainer, 'epoch', 0) + 1
+                total_epochs = getattr(trainer, 'epochs', epochs)
+                state.epoch = current_epoch
+                pct = int(current_epoch / total_epochs * 100) if total_epochs > 0 else 0
+                update_progress(pct, current_epoch, total_epochs)
+            except Exception as e:
+                print(f"Callback error: {e}")
 
         # 注册回调
-        model.add_callback("on_train_epoch_end", on_epoch_end_callback)
+        model.add_callback("on_train_epoch_end", on_train_epoch_end_callback)
 
         # 训练配置
         # YOLO 会保存到 data/models/<run_id>/weights/
@@ -1217,6 +1320,11 @@ def train_model(
         except Exception as e:
             print(f"保存训练记录失败: {e}")
 
+        # 更新最终进度
+        stop_polling.set()
+        state.running = False
+        update_progress(100, epochs, epochs)
+
         return {
             "metrics": final_metrics,
             "model_path": model_path,
@@ -1226,6 +1334,7 @@ def train_model(
         }
 
     except Exception as exc:
+        stop_polling.set()
         # 保存失败记录到PostgreSQL
         run_id_safe = "unknown"
         try:
