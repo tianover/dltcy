@@ -90,7 +90,7 @@ export default function AlertHistory() {
 
   // 加载摄像头列表
   useEffect(() => {
-    fetch('http://localhost:8001/cameras')
+    fetch('/detection/cameras')
       .then(res => res.json())
       .then(data => {
         if (data.cameras) {
@@ -226,7 +226,7 @@ export default function AlertHistory() {
               <div key={alert.id} style={styles.alertItem} onClick={() => alert.image_path && setSelectedImage(alert.image_path)}>
                 {alert.image_path ? (
                   <img
-                    src={`http://localhost:8001${alert.image_path}`}
+                    src={`${window.location.protocol}//${window.location.host}${alert.image_path}`}
                     alt="报警图片"
                     style={styles.alertImage}
                     onError={(e) => { e.target.style.display = 'none' }}
@@ -274,7 +274,7 @@ export default function AlertHistory() {
       {/* 图片查看模态框 */}
       {selectedImage && (
         <div style={styles.modal} onClick={() => setSelectedImage(null)}>
-          <img src={`http://localhost:8001${selectedImage}`} alt="报警图片" style={styles.modalImage} />
+          <img src={`${window.location.protocol}//${window.location.host}${selectedImage}`} alt="报警图片" style={styles.modalImage} />
           <button style={styles.modalClose} onClick={() => setSelectedImage(null)}>关闭</button>
         </div>
       )}

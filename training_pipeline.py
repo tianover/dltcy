@@ -207,9 +207,11 @@ app = FastAPI(
 )
 
 # CORS middleware
+# Allow origins from environment variable (comma-separated) or fallback to defaults
+_cors_origins = os.getenv("CORS_ORIGINS", "http://localhost:3000,http://127.0.0.1:3000").split(",")
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["http://localhost:3000", "http://127.0.0.1:3000"],
+    allow_origins=_cors_origins,
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
@@ -820,7 +822,7 @@ def training_status(task_id: str):
             current_epoch=total_epochs,
             total_epochs=total_epochs,
             metrics=result_data.get("metrics") if isinstance(result_data, dict) else None,
-            model_path=model_path if 'model_path' in dir() else None,
+            model_path=model_path,
             logs=logs,
         )
     if task_state == "FAILURE":

@@ -149,7 +149,7 @@ function CameraConfigPanel({ apiBase, onCameraAdded, models }) {
             <option value="yolo11n.pt">默认模型 (yolo11)</option>
             {models.map(m => (
               <option key={m.path} value={m.path}>
-                {m.path.split('/')[2]} ({m.size_mb} MB)
+                {m.path.split('/').pop().replace('.pt', '')} ({m.size_mb} MB)
               </option>
             ))}
           </select>
@@ -185,7 +185,7 @@ function AlertLog({ alerts, labelNames }) {
         <div key={a.id} style={{ display: 'flex', alignItems: 'flex-start', gap: 12, padding: '10px 0', borderBottom: '1px solid var(--color-border)' }}>
           {a.image_path ? (
             <img
-              src={`http://localhost:8001${a.image_path}`}
+              src={`${window.location.protocol}//${window.location.host}${a.image_path}`}
               alt="报警图片"
               style={{ width: 64, height: 48, objectFit: 'cover', borderRadius: 4, cursor: 'pointer', flexShrink: 0 }}
               onClick={() => setSelectedImage(a.image_path)}
@@ -229,7 +229,7 @@ function AlertLog({ alerts, labelNames }) {
           style={{ position: 'fixed', top: 0, left: 0, right: 0, bottom: 0, background: 'rgba(0,0,0,0.85)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 1000 }}
           onClick={() => setSelectedImage(null)}
         >
-          <img src={`http://localhost:8001${selectedImage}`} alt="报警图片" style={{ maxWidth: '90%', maxHeight: '90%', objectFit: 'contain', borderRadius: 8 }} />
+          <img src={`${window.location.protocol}//${window.location.host}${selectedImage}`} alt="报警图片" style={{ maxWidth: '90%', maxHeight: '90%', objectFit: 'contain', borderRadius: 8 }} />
           <button style={{ position: 'absolute', top: 20, right: 20, padding: '8px 16px', background: 'rgba(255,255,255,0.1)', border: 'none', borderRadius: 6, color: '#fff', cursor: 'pointer', fontSize: 14 }} onClick={() => setSelectedImage(null)}>关闭</button>
         </div>
       )}
@@ -357,8 +357,8 @@ function CameraView({ cameraId, wsBase, onRemove, labelNames, labelColors }) {
 // ─── Main Dashboard ───────────────────────────────────────────────────────────
 
 export default function LiveDetectionDashboard({
-  wsBaseUrl = 'ws://localhost:8001',
-  apiBaseUrl = 'http://localhost:8001',
+  wsBaseUrl,
+  apiBaseUrl = '/detection',
 }) {
   const [cameras, setCameras] = useState([])
   const [activeCamera, setActiveCamera] = useState(null)  // 当前查看的摄像头
@@ -369,7 +369,7 @@ export default function LiveDetectionDashboard({
 
   // 加载模型列表
   useEffect(() => {
-    fetch('http://localhost:8000/models')
+    fetch('/api/models')
       .then(res => res.json())
       .then(data => setModels(data))
       .catch(() => {})
@@ -377,7 +377,7 @@ export default function LiveDetectionDashboard({
 
   // 加载摄像头列表
   useEffect(() => {
-    fetch('http://localhost:8001/cameras')
+    fetch('/detection/cameras')
       .then(res => res.json())
       .then(data => {
         if (data.cameras) {
@@ -531,7 +531,7 @@ export default function LiveDetectionDashboard({
                     <div>
                       <div style={{ fontWeight: 500, fontSize: 13 }}>{cam.camera_id}</div>
                       <div style={{ fontSize: 11, color: 'var(--color-text-muted)' }}>
-                        {cam.model_path?.split('/')[2] || 'yolo11'}
+                        {cam.model_path?.split('/').pop()?.replace('.pt', '') || 'yolo11'}
                       </div>
                     </div>
                     <button

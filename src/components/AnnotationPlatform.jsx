@@ -195,30 +195,25 @@ async function uploadToTraining(files, originalFiles, labels) {
       try {
         // 优先使用 base64 数据
         if (f.imageData && typeof f.imageData === 'string' && f.imageData.startsWith('data:')) {
-          console.log(`处理图片 ${f.name}: base64 data, length=${f.imageData.length}`)
           imgFile = base64ToFile(f.imageData, f.name)
-          console.log(`base64ToFile 结果:`, imgFile, imgFile instanceof File)
         } else if (f.url && f.url.startsWith('blob:')) {
           // blob URL 需要特殊处理
-          console.log(`处理图片 ${f.name}: blob URL`)
           const resp = await fetch(f.url)
           if (!resp.ok) throw new Error(`HTTP ${resp.status}`)
           const blob = await resp.blob()
           if (blob.size === 0) throw new Error('Empty blob')
           imgFile = new File([blob], f.name, { type: blob.type || 'image/jpeg' })
-          console.log(`blobToFile 结果:`, imgFile, imgFile instanceof File)
         } else {
-          console.log(`处理图片 ${f.name} 失败: imageData=${typeof f.imageData}, url=${f.url}`)
           throw new Error('No image data available')
         }
       } catch (e) {
         errors.push(`${f.name}: ${e.message}`)
         continue
       }
-    } else {
-      console.log(`处理图片 ${f.name}: 从 originalFiles 获取`)
     }
-    imageFiles.push(imgFile)
+    if (imgFile) {
+      imageFiles.push(imgFile)
+    }
 
     // 生成 YOLO 标注
     const lines = f.annotations.map(a => toYolo(a, f.naturalW || 640, f.naturalH || 480, labels))
@@ -239,15 +234,6 @@ async function uploadToTraining(files, originalFiles, labels) {
   labelFiles.forEach(f => formData.append('labels', f))
   formData.append('name', `tea_dataset_${Date.now()}`)
 
-  // 调试信息
-  console.log('上传数据:', {
-    imageCount: imageFiles.length,
-    labelCount: labelFiles.length,
-    imageFiles: imageFiles.map(f => ({ name: f.name, size: f.size, type: f.type, isFile: f instanceof File })),
-    errors: errors.slice(0, 5),
-  })
-  console.log('imageFiles 详情:', imageFiles.map(f => String(f).substring(0, 100)))
-
   // 分批上传，每批最多 500 个文件
   const BATCH_SIZE = 500
   let currentDatasetId = null
@@ -265,7 +251,6 @@ async function uploadToTraining(files, originalFiles, labels) {
 
     const batchNum = Math.floor(i / BATCH_SIZE) + 1
     const totalBatches = Math.ceil(imageFiles.length / BATCH_SIZE)
-    console.log(`上传第 ${batchNum}/${totalBatches} 批`)
 
     const response = await fetch(`${TRAINING_API}/datasets/upload`, {
       method: 'POST',

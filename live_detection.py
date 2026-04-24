@@ -960,6 +960,7 @@ async def websocket_endpoint(ws: WebSocket, camera_id: str):
     frame_count = 0              # 已处理帧数
     session_alert_count = 0      # 会话报警数
     last_alert_time = 0          # 上次报警时间
+    cap = None                   # 视频捕获对象初始化
 
     try:
         # 打开视频流
@@ -1045,7 +1046,8 @@ async def websocket_endpoint(ws: WebSocket, camera_id: str):
         await ws.send_json({"type": "error", "message": str(e)})
     finally:
         # 释放视频流
-        cap.release()
+        if cap is not None:
+            cap.release()
 
 
 # ==================== 离线视频分析 ====================

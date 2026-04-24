@@ -342,7 +342,7 @@ export default function TrainingPlatform() {
             onClick={() => setShowUpload(!showUpload)}
             style={{ cursor: 'pointer', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}
           >
-            <h3 style={STYLES.title} style={{ marginBottom: 0 }}>上传数据集</h3>
+            <h3 style={{ ...STYLES.title, marginBottom: 0 }}>上传数据集</h3>
             <span style={{ fontSize: 18, color: 'var(--color-text-muted)' }}>
               {showUpload ? '▼' : '▶'}
             </span>
@@ -932,7 +932,7 @@ export default function TrainingPlatform() {
                 }}>
                   <div>
                     <div style={{ fontWeight: 500, color: 'var(--color-text-primary)' }}>
-                      {`model_${m.path.split('/')[2]}`}
+                      {`model_${m.path.split('/')[4]}`}
                     </div>
                     <div style={{ fontSize: 12, color: 'var(--color-text-muted)' }}>
                       {m.modified ? new Date(m.modified * 1000).toLocaleString('zh-CN', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' }) : ''} {m.size_mb ? `| ${m.size_mb} MB` : ''}

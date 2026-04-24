@@ -172,7 +172,7 @@ export default function App() {
       <main style={{ maxWidth: 1600, margin: '0 auto', padding: '32px 32px', display: 'flex', flexDirection: 'column' }}>
         {tab === 'annotation' && <AnnotationPlatform />}
         {tab === 'training' && <TrainingPlatform />}
-        {tab === 'detection' && <LiveDetectionDashboard wsBaseUrl="ws://localhost:8001" apiBaseUrl="/detection" />}
+        {tab === 'detection' && <LiveDetectionDashboard wsBaseUrl={`${window.location.protocol === 'https:' ? 'wss:' : 'ws:'}//${window.location.host}/detection`} apiBaseUrl="/detection" />}
         {tab === 'offline' && <OfflineAnalysis apiBaseUrl="/detection" />}
         {tab === 'alerts' && <AlertHistory />}
       </main>
