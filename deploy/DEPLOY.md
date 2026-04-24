@@ -57,7 +57,6 @@ JWT_SECRET=your-secure-jwt-secret
 JWT_ENABLED=false
 MINIO_ROOT_USER=minioadmin
 MINIO_ROOT_PASSWORD=minioadmin
-GPU_COUNT=1
 EOF
 ```
 
@@ -244,18 +243,6 @@ nvidia-smi
 # 验证 Docker GPU 支持
 docker run --rm --gpus all nvidia/cuda:12.0-base nvidia-smi
 ```
-
-### 4.3 Docker Compose GPU 配置
-
-GPU 数量可通过 `GPU_COUNT` 环境变量配置：
-
-```bash
-GPU_COUNT=2 docker compose up -d
-```
-
-默认配置使用 1 个 GPU。GPU 支持已配置在 `celery-worker` 和 `detection-api` 服务中。
-
-> **注意**：GPU 部署需要宿主机已安装 NVIDIA Driver 和 `nvidia-container-toolkit`。无 GPU 环境需设置 `GPU_COUNT=0`。
 
 ---
 

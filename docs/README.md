@@ -202,21 +202,7 @@ cat > .env << EOF
 POSTGRES_PASSWORD=your_secure_password
 JWT_SECRET=your-secure-jwt-secret
 JWT_ENABLED=false
-GPU_COUNT=1
 EOF
-```
-
-### 5.3 GPU 部署
-
-```bash
-# 检查 NVIDIA 驱动
-nvidia-smi
-
-# 验证 Docker GPU 支持
-docker run --rm --gpus all nvidia/cuda:12.0-base nvidia-smi
-
-# 启动（自动使用 GPU）
-docker compose up -d
 ```
 
 ---
