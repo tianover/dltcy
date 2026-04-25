@@ -146,6 +146,26 @@ class CategoryRecord(Base):
     created_at = Column(Float)
 
 
+class TrainingTaskRecord(Base):
+    __tablename__ = "training_tasks"
+    task_id = Column(String, primary_key=True)
+    dataset_id = Column(String)
+    dataset_name = Column(String)
+    model_size = Column(String)
+    epochs = Column(Integer)
+    imgsz = Column(Integer)
+    batch = Column(Integer)
+    status = Column(String, default="PENDING")
+    progress = Column(Integer, nullable=True)
+    current_epoch = Column(Integer, nullable=True)
+    total_epochs = Column(Integer, nullable=True)
+    metrics_json = Column(String, nullable=True)
+    model_path = Column(String, nullable=True)
+    error = Column(String, nullable=True)
+    created_at = Column(Float)
+    updated_at = Column(Float)
+
+
 # 创建表
 Base.metadata.create_all(bind=engine)
 
@@ -291,6 +311,9 @@ class TrainStatus(BaseModel):
     """训练状态模型"""
     task_id: str                       # Celery任务ID
     status: str                      # 状态（PENDING/PROGRESS/SUCCESS/FAILURE）
+    dataset_id: Optional[str] = None  # 数据集ID
+    dataset_name: Optional[str] = None  # 数据集名称
+    model_size: Optional[str] = None  # 模型大小
     progress: Optional[int] = None   # 进度百分比
     current_epoch: Optional[int] = None  # 当前epoch
     total_epochs: Optional[int] = None    # 总epochs
@@ -298,6 +321,7 @@ class TrainStatus(BaseModel):
     model_path: Optional[str] = None # 模型路径
     error: Optional[str] = None      # 错误信息
     logs: Optional[list] = None      # 训练日志
+    started_at: Optional[float] = None  # 开始时间
 
 # ==================== 数据集管理 ====================
 
@@ -765,11 +789,159 @@ def start_training(req: TrainRequest):
             "patience": req.patience,
         }
     )
+
+    # 保存训练任务记录
+    db = SessionLocal()
+    try:
+        # 获取数据集名称（从meta.json读取）
+        meta_path = DATASETS_ROOT / req.dataset_id / "meta.json"
+        if meta_path.exists():
+            meta = DatasetMeta.model_validate_json(meta_path.read_text())
+            dataset_name = meta.name
+        else:
+            dataset_name = req.dataset_id
+
+        task_record = TrainingTaskRecord(
+            task_id=task.id,
+            dataset_id=req.dataset_id,
+            dataset_name=dataset_name,
+            model_size=req.model_size,
+            epochs=req.epochs,
+            imgsz=req.imgsz,
+            batch=req.batch,
+            status="PENDING",
+            created_at=time.time(),
+            updated_at=time.time(),
+        )
+        db.add(task_record)
+        db.commit()
+    finally:
+        db.close()
+
     return TrainStatus(task_id=task.id, status="PENDING")
 
 
-@app.get("/train/{task_id}", response_model=TrainStatus)
-def training_status(task_id: str):
+@app.get("/train", response_model=List[TrainStatus])
+def list_training_tasks():
+    """
+    获取所有训练任务
+
+    Returns:
+        所有训练任务列表（按创建时间倒序）
+    """
+    db = SessionLocal()
+    try:
+        tasks = db.query(TrainingTaskRecord).order_by(TrainingTaskRecord.created_at.desc()).all()
+        result = []
+        for task in tasks:
+            # 同步查询Celery状态
+            try:
+                celery_result = AsyncResult(task.task_id, app=celery_app)
+                celery_state = celery_result.state
+            except:
+                celery_state = task.status
+
+            # 更新任务状态
+            task.status = celery_state
+            task.updated_at = time.time()
+
+            # 如果是 PROGRESS 状态，从 Celery result 中获取详细信息
+            if celery_state == "PROGRESS":
+                try:
+                    celery_result = AsyncResult(task.task_id, app=celery_app)
+                    info = celery_result.info or {}
+                    if isinstance(info, dict):
+                        task.progress = info.get("epoch_pct")
+                        task.current_epoch = info.get("current_epoch")
+                        task.total_epochs = info.get("total_epochs")
+                except:
+                    pass
+
+            # 解析metrics
+            metrics = None
+            if task.metrics_json:
+                try:
+                    import json as json_module
+                    metrics = json_module.loads(task.metrics_json)
+                except:
+                    pass
+
+            result.append(TrainStatus(
+                task_id=task.task_id,
+                status=celery_state,
+                dataset_id=task.dataset_id,
+                dataset_name=task.dataset_name,
+                model_size=task.model_size,
+                progress=task.progress,
+                current_epoch=task.current_epoch,
+                total_epochs=task.total_epochs,
+                metrics=metrics,
+                model_path=task.model_path,
+                error=task.error,
+                started_at=task.created_at,
+            ))
+        db.commit()
+        return result
+    finally:
+        db.close()
+
+
+@app.delete("/train/{task_id}")
+def stop_or_delete_training(task_id: str, action: str = "stop"):
+    """
+    停止或删除训练任务
+
+    Args:
+        task_id: Celery任务ID
+        action: "stop" - 停止 running 任务, "delete" - 删除任意任务记录
+    """
+    db = SessionLocal()
+    try:
+        task_record = db.query(TrainingTaskRecord).filter(TrainingTaskRecord.task_id == task_id).first()
+        if not task_record:
+            raise HTTPException(status_code=404, detail="任务不存在")
+
+        # 如果是停止操作且任务正在运行
+        if action == "stop" and task_record.status in ("PENDING", "STARTED", "PROGRESS"):
+            # 先获取任务信息中的 PID，用于直接杀死进程
+            task_pid = None
+            try:
+                result = AsyncResult(task_id, app=celery_app)
+                if result.info and isinstance(result.info, dict):
+                    task_pid = result.info.get("pid")
+                    print(f"[STOP] 准备停止任务 {task_id}, PID={task_pid}, state={result.state}")
+            except Exception as e:
+                print(f"[STOP] 获取任务PID失败: {e}")
+
+            # 尝试 revoke 任务
+            try:
+                celery_app.control.revoke(task_id, terminate=True)
+                print(f"[STOP] revoke 已发送 for task_id={task_id}")
+            except Exception as e:
+                print(f"[STOP] revoke 失败: {e}")
+
+            # 直接杀死进程（如果获取到了 PID）
+            if task_pid:
+                try:
+                    import os
+                    os.kill(task_pid, 9)  # SIGKILL
+                    print(f"[STOP] 已杀死进程 PID={task_pid}")
+                except Exception as e:
+                    print(f"[STOP] 杀死进程失败 (PID={task_pid}): {e}")
+
+            task_record.status = "FAILURE"
+            task_record.error = "手动停止"
+            task_record.updated_at = time.time()
+            db.commit()
+            return {"message": "任务已停止", "task_id": task_id, "status": "FAILURE"}
+
+        # 否则删除任务记录
+        db.delete(task_record)
+        db.commit()
+        db.close()
+        return {"message": "任务已删除", "task_id": task_id}
+    finally:
+        db.close()
     """
     查询训练进度
 
@@ -779,6 +951,21 @@ def training_status(task_id: str):
     Returns:
         TrainStatus: 当前训练状态
     """
+    # 从数据库获取任务记录
+    db = SessionLocal()
+    task_record = None
+    try:
+        task_record = db.query(TrainingTaskRecord).filter(TrainingTaskRecord.task_id == task_id).first()
+        # 提取需要的数据，避免session关闭后访问detached实例
+        record_data = {
+            "dataset_id": task_record.dataset_id if task_record else None,
+            "dataset_name": task_record.dataset_name if task_record else None,
+            "model_size": task_record.model_size if task_record else None,
+            "created_at": task_record.created_at if task_record else None,
+        }
+    finally:
+        db.close()
+
     try:
         result = AsyncResult(task_id, app=celery_app)
         task_state = result.state
@@ -787,6 +974,8 @@ def training_status(task_id: str):
             task_id=task_id,
             status="FAILURE",
             error=f"无法获取任务状态: {str(e)}",
+            dataset_name=record_data["dataset_name"],
+            model_size=record_data["model_size"],
         )
 
     # 获取保存的训练日志
@@ -798,17 +987,58 @@ def training_status(task_id: str):
         except:
             pass
 
+    # 更新数据库记录
+    db = SessionLocal()
+    try:
+        task_record = db.query(TrainingTaskRecord).filter(TrainingTaskRecord.task_id == task_id).first()
+        if task_record:
+            task_record.status = task_state
+            task_record.updated_at = time.time()
+            if task_state == "PROGRESS":
+                info = result.info or {}
+                task_record.progress = info.get("epoch_pct")
+                task_record.current_epoch = info.get("current_epoch")
+                task_record.total_epochs = info.get("total_epochs")
+                if info.get("metrics"):
+                    import json as json_module
+                    task_record.metrics_json = json_module.dumps(info.get("metrics"))
+            elif task_state == "SUCCESS":
+                task_record.progress = 100
+                result_data = {}
+                try:
+                    if result.result:
+                        if isinstance(result.result, dict):
+                            result_data = result.result
+                        elif isinstance(result.result, str):
+                            import json as json_module
+                            result_data = json_module.loads(result.result)
+                except:
+                    pass
+                task_record.model_path = result_data.get("model_path", "") if isinstance(result_data, dict) else ""
+                if isinstance(result_data, dict) and result_data.get("metrics"):
+                    import json as json_module
+                    task_record.metrics_json = json_module.dumps(result_data.get("metrics"))
+            elif task_state == "FAILURE":
+                task_record.error = str(result.info) if result.info else "未知错误"
+            db.commit()
+    finally:
+        db.close()
+
     # 处理不同状态
     if task_state == "PROGRESS":
         info = result.info or {}
         return TrainStatus(
             task_id=task_id,
             status="PROGRESS",
+            dataset_id=record_data["dataset_id"],
+            dataset_name=record_data["dataset_name"],
+            model_size=record_data["model_size"],
             progress=info.get("epoch_pct"),
             current_epoch=info.get("current_epoch"),
             total_epochs=info.get("total_epochs"),
             metrics=info.get("metrics"),
             logs=logs,
+            started_at=record_data["created_at"],
         )
     if task_state == "SUCCESS":
         result_data = {}
@@ -817,7 +1047,6 @@ def training_status(task_id: str):
                 if isinstance(result.result, dict):
                     result_data = result.result
                 elif isinstance(result.result, str):
-                    # 尝试解析JSON
                     import json as json_module
                     result_data = json_module.loads(result.result)
         except Exception as e:
@@ -829,12 +1058,16 @@ def training_status(task_id: str):
         return TrainStatus(
             task_id=task_id,
             status="SUCCESS",
+            dataset_id=record_data["dataset_id"],
+            dataset_name=record_data["dataset_name"],
+            model_size=record_data["model_size"],
             progress=100,
             current_epoch=total_epochs,
             total_epochs=total_epochs,
             metrics=result_data.get("metrics") if isinstance(result_data, dict) else None,
             model_path=model_path,
             logs=logs,
+            started_at=record_data["created_at"],
         )
     if task_state == "FAILURE":
         try:
@@ -844,14 +1077,22 @@ def training_status(task_id: str):
         return TrainStatus(
             task_id=task_id,
             status="FAILURE",
+            dataset_id=record_data["dataset_id"],
+            dataset_name=record_data["dataset_name"],
+            model_size=record_data["model_size"],
             error=error_msg,
+            started_at=record_data["created_at"],
         )
 
     # PENDING/STARTED等其他状态
     return TrainStatus(
         task_id=task_id,
         status=task_state,
+        dataset_id=record_data["dataset_id"],
+        dataset_name=record_data["dataset_name"],
+        model_size=record_data["model_size"],
         progress=0,
+        started_at=record_data["created_at"],
     )
 
 
@@ -864,20 +1105,38 @@ def list_models():
         模型列表（按修改时间倒序）
     """
     models = []
+    import os as os_module
     # 搜索所有可能的模型保存路径
     search_paths = [
         MODELS_ROOT,  # data/models (直接路径)
-        Path("runs/detect") / MODELS_ROOT,  # runs/detect/data/models (YOLO 默认路径)
+        Path("runs/detect") / "data" / "models",  # runs/detect/data/models (YOLO 默认路径)
     ]
     for search_base in search_paths:
         if search_base.exists():
             for m in search_base.glob("**/best.pt"):
                 try:
                     if m.exists():
+                        model_dir = m.parent.parent  # .../models/<run_id>
+                        metrics = {}
+                        # 尝试从 results.csv 读取指标
+                        results_csv = model_dir / "results.csv"
+                        if results_csv.exists():
+                            try:
+                                import pandas as pd
+                                df = pd.read_csv(results_csv)
+                                if not df.empty:
+                                    last_row = df.iloc[-1]
+                                    metrics = {
+                                        'map50': float(last_row.get('metrics/mAP50(B)', 0) or 0),
+                                        'map': float(last_row.get('metrics/mAP50-95(B)', 0) or 0),
+                                    }
+                            except:
+                                pass
                         models.append({
                             "path": str(m),
                             "size_mb": round(m.stat().st_size / 1e6, 1),
                             "modified": m.stat().st_mtime,
+                            "metrics": metrics if metrics else None,
                         })
                 except FileNotFoundError:
                     continue
@@ -1029,7 +1288,7 @@ def delete_model(model_id: str):
     # 搜索所有可能的模型保存路径
     search_paths = [
         MODELS_ROOT / model_id,  # data/models/<run_id>
-        Path("runs/detect") / MODELS_ROOT / model_id,  # runs/detect/data/models/<run_id>
+        Path("runs/detect") / "data" / "models" / model_id,  # runs/detect/data/models/<run_id>
     ]
     model_path = None
     for p in search_paths:
@@ -1058,7 +1317,7 @@ def download_model(model_id: str):
     # 搜索所有可能的模型保存路径
     search_paths = [
         MODELS_ROOT / model_id / "weights" / "best.pt",  # data/models/<run_id>/weights/best.pt
-        Path("runs/detect") / MODELS_ROOT / model_id / "weights" / "best.pt",  # runs/detect/data/models/<run_id>/weights/best.pt
+        Path("runs/detect") / "data" / "models" / model_id / "weights" / "best.pt",  # runs/detect/data/models/<run_id>/weights/best.pt
     ]
     model_path = None
     for p in search_paths:
@@ -1113,6 +1372,13 @@ def train_model(
 
     state = TrainingState()
 
+    # 保存task self引用以供线程中使用
+    _task_self = self
+    _task_id = self.request.id if self.request else None
+    print(f"[TASK] train_model started, task_id={_task_id}")
+    print(f"[TASK] self.request type={type(self.request)}, id={getattr(self.request, 'id', 'NO_ATTR')}")
+    print(f"[TASK] _task_id stored: {_task_id}")
+
     def update_progress(epoch_pct, current_epoch, total_epochs):
         """更新训练进度"""
         log_msg = f"Epoch {current_epoch}/{total_epochs} - 进度: {epoch_pct}%"
@@ -1124,17 +1390,20 @@ def train_model(
         if len(state.logs) > 50:
             state.logs[:] = state.logs[-50:]
         try:
-            self.update_state(
-                state="PROGRESS",
-                meta={
+            # 使用捕获的 _task_id 直接调用 backend.store_result
+            if _task_id:
+                meta = {
                     "epoch_pct": epoch_pct,
                     "current_epoch": current_epoch,
                     "total_epochs": total_epochs,
                     "logs": state.logs,
-                },
-            )
-        except:
-            pass
+                }
+                _task_self.backend.store_result(_task_id, meta, "PROGRESS", request=_task_self.request)
+                print(f"[PROGRESS] backend.store_result called with pct={epoch_pct}, task_id={_task_id}")
+            else:
+                print(f"[PROGRESS] store_result SKIPPED - no _task_id")
+        except Exception as e:
+            print(f"[PROGRESS] store_result FAILED: {type(e).__name__}: {e}")
 
     try:
         # 保存原始torch.load
@@ -1147,6 +1416,8 @@ def train_model(
 
         yaml_path = DATASETS_ROOT / dataset_id / "dataset.yaml"
         run_id = str(uuid.uuid4())[:8]
+        # YOLO 实际保存路径: runs/detect/data/models/<run_id>/
+        yolo_run_dir = Path("runs/detect") / "data" / "models" / run_id
         save_dir = MODELS_ROOT / run_id
 
         # 加载预训练模型
@@ -1163,51 +1434,129 @@ def train_model(
         # 备用方案：轮询results.csv获取真实进度（YOLO回调在Celery中可能不触发）
         import threading
         import os
+        import re
+        import subprocess
+        import sys
         stop_polling = threading.Event()
         results_csv_path = [None]  # 用列表以便在线程中修改
+        batch_progress = [0, 0, 0]  # [current_epoch, current_batch, total_batches]
+
+        def parse_yolo_progress(line):
+            """解析YOLO进度条行，提取epoch和batch进度"""
+            # 匹配格式: "       2/50         0G      2.038      2.059      1.432         42        640: 27% ━━━───────── 77/284 17.9s/it 23:18<1:01:41"
+            # 格式: epoch/total_epochs batch_progress% batch/total_batches
+            pattern = r'(\d+)/(\d+).*?(\d+)/(\d+)\s+\d+\.\d+s/it'
+            match = re.search(pattern, line)
+            if match:
+                current_epoch = int(match.group(1))
+                total_epochs = int(match.group(2))
+                current_batch = int(match.group(3))
+                total_batches = int(match.group(4))
+                return current_epoch, total_epochs, current_batch, total_batches
+            return None
 
         def poll_results_csv():
             """轮询results.csv获取训练进度"""
             import time
-            # 等待results.csv出现（最多等待60秒）
-            for _ in range(60):
-                if stop_polling.is_set():
-                    return
+            print(f"[POLL] Thread started for run_id={run_id}, epochs={epochs}")
+            # 持续等待results.csv出现（在整个训练期间）
+            check_count = 0
+            last_epoch = 0
+            while not stop_polling.is_set():
+                check_count += 1
                 for candidate in [
-                    str(Path("runs/detect") / str(MODELS_ROOT) / run_id / "results.csv"),
+                    str(Path("runs/detect") / "data" / "models" / run_id / "results.csv"),
+                    str(MODELS_ROOT / run_id / "results.csv"),
                     str(save_dir / "results.csv"),
                 ]:
                     if os.path.exists(candidate):
                         results_csv_path[0] = candidate
+                        print(f"[POLL] Found results.csv at {results_csv_path[0]}")
                         break
+
                 if results_csv_path[0]:
-                    break
-                time.sleep(1)
+                    # 找到后开始轮询
+                    print(f"[POLL] Polling started for {results_csv_path[0]}, epochs={epochs}")
+                    while not stop_polling.is_set():
+                        try:
+                            if not os.path.exists(results_csv_path[0]):
+                                time.sleep(2)
+                                continue
+                            import pandas as pd
+                            df = pd.read_csv(results_csv_path[0])
+                            if not df.empty and 'epoch' in df.columns:
+                                current_epoch = int(df['epoch'].iloc[-1]) + 1
+                                if current_epoch > last_epoch:
+                                    last_epoch = current_epoch
+                                    pct = int(current_epoch / epochs * 100)
+                                    print(f"[POLL] Progress: epoch={current_epoch}/{epochs}, pct={pct}%")
+                                    update_progress(pct, current_epoch, epochs)
+                                    batch_progress[0] = current_epoch
+                            time.sleep(5)
+                        except Exception:
+                            time.sleep(5)
+                            continue
+                else:
+                    # 每10秒打印一次等待消息
+                    if check_count % 10 == 0:
+                        print(f"[POLL] Waiting for results.csv... ({check_count}s elapsed)")
+                    time.sleep(1)
 
-            if not results_csv_path[0]:
-                return
+        def capture_yolo_progress():
+            """实时解析Celery日志中的YOLO进度条获取批次进度"""
+            import time
+            import re
 
-            last_known_epoch = 0
+            print(f"[PROGRESS] Starting YOLO output capture for run_id={run_id}")
+            log_file = Path("/tmp/celery.log")
+            last_pos = log_file.stat().st_size if log_file.exists() else 0
+            last_epoch = 0
+            last_pct = 0
+
+            # ANSI转义序列清除
+            ansi_escape = re.compile(r'\x1b\[[0-9;]*K|\r')
+
             while not stop_polling.is_set():
                 try:
-                    if not os.path.exists(results_csv_path[0]):
-                        time.sleep(2)
-                        continue
-                    import pandas as pd
-                    df = pd.read_csv(results_csv_path[0])
-                    if not df.empty and 'epoch' in df.columns:
-                        current_epoch = int(df['epoch'].iloc[-1]) + 1
-                        if current_epoch > last_known_epoch:
-                            last_known_epoch = current_epoch
-                            pct = int(current_epoch / epochs * 100)
-                            update_progress(pct, current_epoch, epochs)
-                    time.sleep(5)
-                except Exception:
-                    time.sleep(5)
+                    if log_file.exists():
+                        with open(log_file, 'r') as f:
+                            f.seek(last_pos)
+                            new_lines = f.readlines()
+                            last_pos = f.tell()
+
+                            for raw_line in new_lines:
+                                # 移除ANSI转义序列
+                                line = ansi_escape.sub('', raw_line)
+                                # 匹配YOLO进度条格式: "       2/50         0G      2.038      2.059      1.432         42        640: 27% ━━━───────── 77/284 17.9s/it 23:18<1:01:41"
+                                match = re.search(r'(\d+)/(\d+)\s+\d+G\s+[\d.]+\s+[\d.]+\s+[\d.]+\s+\d+\s+\d+:\s*(\d+)%\s+.*?(\d+)/(\d+)\s+', line)
+                                if match:
+                                    current_epoch = int(match.group(1))
+                                    total_epochs = int(match.group(2))
+                                    batch_pct = int(match.group(3))
+                                    current_batch = int(match.group(4))
+                                    total_batches = int(match.group(5))
+
+                                    # 计算总进度: (epoch-1 + batch/total_batches) / total_epochs * 100
+                                    if total_epochs > 0 and total_batches > 0:
+                                        epoch_fraction = (current_epoch - 1) / total_epochs
+                                        batch_fraction = current_batch / total_batches / total_epochs
+                                        total_pct = min(99, int((epoch_fraction + batch_fraction) * 100))
+                                        update_progress(total_pct, current_epoch, total_epochs)
+
+                    time.sleep(2)
+                except Exception as e:
+                    print(f"[PROGRESS] Exception in capture thread: {e}")
+                    time.sleep(2)
                     continue
 
         polling_thread = threading.Thread(target=poll_results_csv, daemon=True)
         polling_thread.start()
+
+        # 同时启动YOLO进度捕获线程
+        progress_thread = threading.Thread(target=capture_yolo_progress, daemon=True)
+        progress_thread.start()
+
+        print(f"[POLL] Started polling thread for run_id={run_id}, epochs={epochs}")
 
         # 定义回调函数用于跟踪进度
         def on_train_epoch_end_callback(trainer):
@@ -1216,13 +1565,17 @@ def train_model(
                 current_epoch = getattr(trainer, 'epoch', 0) + 1
                 total_epochs = getattr(trainer, 'epochs', epochs)
                 state.epoch = current_epoch
-                pct = int(current_epoch / total_epochs * 100) if total_epochs > 0 else 0
+                # 限制进度百分比不超过100
+                pct = min(100, int(current_epoch / total_epochs * 100)) if total_epochs > 0 else 0
                 update_progress(pct, current_epoch, total_epochs)
+                print(f"[CALLBACK] on_train_epoch_end called: epoch={current_epoch}/{total_epochs}, pct={pct}%")
             except Exception as e:
-                print(f"Callback error: {e}")
+                print(f"[CALLBACK] Callback error: {e}")
 
         # 注册回调
+        print(f"[CALLBACK] Registering callbacks for model")
         model.add_callback("on_train_epoch_end", on_train_epoch_end_callback)
+        print(f"[CALLBACK] Callbacks registered: {list(model.callbacks.keys())}")
 
         # 训练配置
         # YOLO 会保存到 data/models/<run_id>/weights/
@@ -1241,20 +1594,24 @@ def train_model(
         # 执行训练
         results = model.train(**train_config)
 
-        # 获取训练结果 - YOLO 会保存到 project/name/weights/
+        # 获取训练结果 - YOLO 实际保存到 runs/detect/<project>/<name>/weights/
         final_metrics = {}
-        model_path = str(save_dir / "weights" / "best.pt")
+        # YOLO 创建的目录: runs/detect/data/models/<run_id>/
+        yolo_run_dir = Path("runs/detect") / "data" / "models" / run_id
+        model_path = str(yolo_run_dir / "weights" / "best.pt")
 
-        # 检查实际保存位置 (YOLO 会在 project 下创建 runs/detect 子目录)
+        # 检查实际保存位置
         import os
         possible_paths = [
+            # YOLO 实际保存路径 (project="data/models", name=<run_id>)
+            str(yolo_run_dir / "weights" / "best.pt"),
+            str(yolo_run_dir / "weights" / "last.pt"),
+            # 旧路径 (相对于 save_dir)
             str(save_dir / "weights" / "best.pt"),
             str(save_dir / "weights" / "last.pt"),
+            # 直接在 MODELS_ROOT 下
             str(MODELS_ROOT / run_id / "weights" / "best.pt"),
             str(MODELS_ROOT / run_id / "weights" / "last.pt"),
-            # YOLO 实际保存路径: runs/detect/<project>/<name>/weights/
-            str(Path("runs/detect") / str(MODELS_ROOT) / run_id / "weights" / "best.pt"),
-            str(Path("runs/detect") / str(MODELS_ROOT) / run_id / "weights" / "last.pt"),
         ]
         for p in possible_paths:
             if os.path.exists(p):
@@ -1267,8 +1624,11 @@ def train_model(
 
         # 读取训练结果 (YOLO 实际保存路径)
         results_csv_options = [
+            # YOLO 实际保存路径
+            yolo_run_dir / "results.csv",
+            # 旧路径
             save_dir / "results.csv",
-            Path("runs/detect") / str(MODELS_ROOT) / run_id / "results.csv",
+            MODELS_ROOT / run_id / "results.csv",
         ]
         results_csv = None
         for rs in results_csv_options:
