@@ -42,7 +42,7 @@ services:
     ports: ["9000:9000", "9001:9001"]
     restart: unless-stopped
     healthcheck:
-      test: ["CMD-SHELL", "wget -q --spider http://localhost:9000/minio/health/live || exit 1"]
+      test: ["CMD-SHELL", "wget -q -O- http://localhost:9000/minio/health/live || exit 1"]
       interval: 15s
       timeout: 5s
       retries: 3
@@ -148,7 +148,11 @@ services:
       dockerfile: deploy/Dockerfile.frontend
     ports: ["3000:3000"]
     restart: unless-stopped
-    depends_on: [training-api, detection-api]
+    depends_on:
+      training-api:
+        condition: service_healthy
+      detection-api:
+        condition: service_healthy
 
 volumes:
   pg_data:

@@ -244,7 +244,7 @@ export default function TrainingPlatform({ trainingOnline = true }) {
     loadDatasets()
     loadModels()
     loadTrainingTasks()
-  }, [loadDatasets, loadModels, loadTrainingTasks])
+  }, [])
 
   // 轮询训练任务状态
   useEffect(() => {
@@ -300,6 +300,10 @@ export default function TrainingPlatform({ trainingOnline = true }) {
     try {
       const parts = modelPath.split('/')
       const modelIdx = parts.findIndex(p => p === 'models')
+      if (modelIdx === -1 || modelIdx + 1 >= parts.length) {
+        console.error('Invalid model path:', modelPath)
+        return
+      }
       const modelId = parts[modelIdx + 1]
       const res = await fetch(`${TRAINING_API}/models/${modelId}/download`)
       if (res.ok) {

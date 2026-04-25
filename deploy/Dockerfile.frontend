@@ -8,13 +8,17 @@ RUN npm ci
 
 COPY . .
 
+# nginx.conf needed for serving stage but excluded by .dockerignore (deploy/)
+# Copy it explicitly before build so it survives in the stage
+COPY deploy/nginx.conf .
+
 RUN npm run build
 
 # ── Stage 2: Serve ─────────────────────────────────────────────────────────
 FROM nginx:alpine
 
 COPY --from=builder /app/dist /usr/share/nginx/html
-COPY deploy/nginx.conf /etc/nginx/nginx.conf
+COPY --from=builder /app/nginx.conf /etc/nginx/nginx.conf
 
 EXPOSE 3000
 

@@ -22,6 +22,7 @@ import base64           # Base64编码
 import json            # JSON处理
 import time             # 时间处理
 import uuid             # 生成唯一ID
+import threading        # 线程锁
 from datetime import datetime  # 日期时间
 from pathlib import Path  # 路径处理
 from typing import Any, Dict, List, Optional  # 类型注解
@@ -249,6 +250,7 @@ def load_categories():
 
 # 启动时加载类别
 LABELS = load_categories()
+labels_lock = threading.Lock()  # 保护 LABELS 的线程锁
 
 
 @app.get("/categories")
@@ -261,7 +263,8 @@ async def get_categories():
 async def reload_categories():
     """重新加载类别配置"""
     global LABELS
-    LABELS = load_categories()
+    with labels_lock:
+        LABELS = load_categories()
     return {"message": "类别已重新加载", "labels": LABELS}
 
 
@@ -269,8 +272,9 @@ async def reload_categories():
 async def set_merge_labels(enabled: bool = Body(...)):
     """设置是否合并默认标签"""
     global LABELS, MERGE_DEFAULT_LABELS
-    MERGE_DEFAULT_LABELS = enabled
-    LABELS = load_categories()
+    with labels_lock:
+        MERGE_DEFAULT_LABELS = enabled
+        LABELS = load_categories()
     return {"message": f"全量识别已{'开启' if enabled else '关闭'}", "labels": LABELS}
 
 
@@ -281,6 +285,7 @@ streams: Dict[str, asyncio.StreamReader] = {}
 
 # 报警历史列表：按时间顺序存储
 alerts: List[Alert] = []
+alerts_lock = threading.Lock()  # 保护 alerts 列表的线程锁
 
 # YOLO模型对象：��例模式
 models: Dict[str, Any] = {}
@@ -427,11 +432,12 @@ def add_alert(camera_id: str, label: str, confidence: float, bbox: List[float] =
     except Exception as e:
         print(f"保存报警到数据库失败: {e}")
 
-    alerts.append(alert)
+    with alerts_lock:
+        alerts.append(alert)
 
-    # 超出最大数量时删除旧记录
-    if len(alerts) > MAX_ALERTS:
-        alerts[:] = alerts[-MAX_ALERTS:]
+        # 超出最大数量时删除旧记录
+        if len(alerts) > MAX_ALERTS:
+            alerts[:] = alerts[-MAX_ALERTS:]
 
     return alert
 
@@ -965,6 +971,8 @@ async def websocket_endpoint(ws: WebSocket, camera_id: str):
     session_alert_count = 0      # 会话报警数
     last_alert_time = 0          # 上次报警时间
     cap = None                   # 视频捕获对象初始化
+    retry_count = 0              # 重试次数
+    max_retries = 3              # 最大重试次数
 
     try:
         # 打开视频流
@@ -976,9 +984,15 @@ async def websocket_endpoint(ws: WebSocket, camera_id: str):
 
             # 读取失败时重试
             if not ret:
+                retry_count += 1
+                if retry_count >= max_retries:
+                    # 超过最大重试次数，退出循环
+                    break
                 cap.release()
                 await asyncio.sleep(1)
                 cap = cv2.VideoCapture(camera.url)
+                if not cap.isOpened():
+                    retry_count = 0  # 重置计数，下次失败重新计算
                 continue
 
             frame_count += 1
@@ -1106,6 +1120,7 @@ async def analyze_video(
         # 打开视频
         cap = cv2.VideoCapture(tmp_path)
         if not cap.isOpened():
+            cap.release()
             return JSONResponse(
                 status_code=400,
                 content={"error": "无法打开视频文件"}

@@ -40,7 +40,14 @@ function fromYolo(yoloLine, imgW, imgH, labels) {
   const classIdx = parseInt(classIdxStr)
   // 反向偏移：后端将用户类别索引 +80
   const labelIdx = classIdx - 80
-  const labelId = labels[labelIdx]?.id || labels[0]?.id || 'object'
+  // 验证索引范围，避免负数或越界访问
+  let labelId
+  if (labelIdx >= 0 && labelIdx < labels.length) {
+    labelId = labels[labelIdx].id
+  } else {
+    // 索引越界时使用第一个类别或默认值
+    labelId = labels[0]?.id || 'object'
+  }
   return {
     id: uuid(),
     label: labelId,
@@ -138,10 +145,12 @@ function exportYolo(files, labels) {
 
   if (hasAnnotation.length > 0) {
     zip.generateAsync({ type: 'blob' }).then((content) => {
+      const blobUrl = URL.createObjectURL(content)
       const a = document.createElement('a')
-      a.href = URL.createObjectURL(content)
+      a.href = blobUrl
       a.download = `tea_annotations_${Date.now()}.zip`
       a.click()
+      URL.revokeObjectURL(blobUrl)
     })
   }
 }
@@ -190,6 +199,15 @@ async function uploadToTraining(files, originalFiles, labels) {
           const blob = await resp.blob()
           if (blob.size === 0) throw new Error('Empty blob')
           imgFile = new File([blob], f.name, { type: blob.type || 'image/jpeg' })
+        } else if (f.url) {
+          // 服务器 URL（http:// 或 /api/ 开头）：从服务器下载
+          const imgResp = await fetch(f.url)
+          if (!imgResp.ok) throw new Error(`HTTP ${imgResp.status}`)
+          const imgBlob = await imgResp.blob()
+          if (imgBlob.size === 0) throw new Error('Empty image')
+          // 从 Content-Type 推断文件类型
+          const contentType = imgResp.headers.get('Content-Type') || 'image/jpeg'
+          imgFile = new File([imgBlob], f.name, { type: contentType })
         } else {
           throw new Error('No image data available')
         }
@@ -776,10 +794,13 @@ function UploadZone({ onFiles }) {
     const originalArr = Array.from(fileList)  // 保存原始文件
     const processed = await Promise.all(arr.map(async (f, i) => {
       // 上传图片到服务器获取 URL
-      let imageUrl = URL.createObjectURL(f)
+      const localBlobUrl = URL.createObjectURL(f)
+      let imageUrl = localBlobUrl
       try {
         const uploaded = await uploadImageToServer(f)
         imageUrl = uploaded.url  // 使用服务器返回的 URL
+        // 上传成功后释放本地 blob URL
+        URL.revokeObjectURL(localBlobUrl)
       } catch (e) {
         console.warn('图片上传失败，使用本地 URL:', e)
       }

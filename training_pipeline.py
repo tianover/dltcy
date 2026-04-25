@@ -1169,158 +1169,6 @@ def stop_or_delete_training(task_id: str, action: str = "stop"):
         return {"message": "任务已删除", "task_id": task_id}
     finally:
         db.close()
-    """
-    查询训练进度
-
-    Args:
-        task_id: Celery任务ID
-
-    Returns:
-        TrainStatus: 当前训练状态
-    """
-    # 从数据库获取任务记录
-    db = SessionLocal()
-    task_record = None
-    try:
-        task_record = db.query(TrainingTaskRecord).filter(TrainingTaskRecord.task_id == task_id).first()
-        # 提取需要的数据，避免session关闭后访问detached实例
-        record_data = {
-            "dataset_id": task_record.dataset_id if task_record else None,
-            "dataset_name": task_record.dataset_name if task_record else None,
-            "model_size": task_record.model_size if task_record else None,
-            "created_at": task_record.created_at if task_record else None,
-        }
-    finally:
-        db.close()
-
-    try:
-        result = AsyncResult(task_id, app=celery_app)
-        task_state = result.state
-    except Exception as e:
-        return TrainStatus(
-            task_id=task_id,
-            status="FAILURE",
-            error=f"无法获取任务状态: {str(e)}",
-            dataset_name=record_data["dataset_name"],
-            model_size=record_data["model_size"],
-        )
-
-    # 获取保存的训练日志
-    logs = []
-    if task_state in ["PROGRESS", "SUCCESS"]:
-        try:
-            if result.info and isinstance(result.info, dict):
-                logs = result.info.get("logs", [])
-        except:
-            pass
-
-    # 更新数据库记录
-    db = SessionLocal()
-    try:
-        task_record = db.query(TrainingTaskRecord).filter(TrainingTaskRecord.task_id == task_id).first()
-        if task_record:
-            task_record.status = task_state
-            task_record.updated_at = time.time()
-            if task_state == "PROGRESS":
-                info = result.info or {}
-                task_record.progress = info.get("epoch_pct")
-                task_record.current_epoch = info.get("current_epoch")
-                task_record.total_epochs = info.get("total_epochs")
-                if info.get("metrics"):
-                    import json as json_module
-                    task_record.metrics_json = json_module.dumps(info.get("metrics"))
-            elif task_state == "SUCCESS":
-                task_record.progress = 100
-                result_data = {}
-                try:
-                    if result.result:
-                        if isinstance(result.result, dict):
-                            result_data = result.result
-                        elif isinstance(result.result, str):
-                            import json as json_module
-                            result_data = json_module.loads(result.result)
-                except:
-                    pass
-                task_record.model_path = result_data.get("model_path", "") if isinstance(result_data, dict) else ""
-                if isinstance(result_data, dict) and result_data.get("metrics"):
-                    import json as json_module
-                    task_record.metrics_json = json_module.dumps(result_data.get("metrics"))
-            elif task_state == "FAILURE":
-                task_record.error = str(result.info) if result.info else "未知错误"
-            db.commit()
-    finally:
-        db.close()
-
-    # 处理不同状态
-    if task_state == "PROGRESS":
-        info = result.info or {}
-        return TrainStatus(
-            task_id=task_id,
-            status="PROGRESS",
-            dataset_id=record_data["dataset_id"],
-            dataset_name=record_data["dataset_name"],
-            model_size=record_data["model_size"],
-            progress=info.get("epoch_pct"),
-            current_epoch=info.get("current_epoch"),
-            total_epochs=info.get("total_epochs"),
-            metrics=info.get("metrics"),
-            logs=logs,
-            started_at=record_data["created_at"],
-        )
-    if task_state == "SUCCESS":
-        result_data = {}
-        try:
-            if result.result:
-                if isinstance(result.result, dict):
-                    result_data = result.result
-                elif isinstance(result.result, str):
-                    import json as json_module
-                    result_data = json_module.loads(result.result)
-        except Exception as e:
-            print(f"获取结果失败: {e}")
-
-        total_epochs = result_data.get("total_epochs") if isinstance(result_data, dict) else None
-        model_path = result_data.get("model_path", "") if isinstance(result_data, dict) else ""
-
-        return TrainStatus(
-            task_id=task_id,
-            status="SUCCESS",
-            dataset_id=record_data["dataset_id"],
-            dataset_name=record_data["dataset_name"],
-            model_size=record_data["model_size"],
-            progress=100,
-            current_epoch=total_epochs,
-            total_epochs=total_epochs,
-            metrics=result_data.get("metrics") if isinstance(result_data, dict) else None,
-            model_path=model_path,
-            logs=logs,
-            started_at=record_data["created_at"],
-        )
-    if task_state == "FAILURE":
-        try:
-            error_msg = str(result.info) if result.info else "未知错误"
-        except:
-            error_msg = "任务执行失败"
-        return TrainStatus(
-            task_id=task_id,
-            status="FAILURE",
-            dataset_id=record_data["dataset_id"],
-            dataset_name=record_data["dataset_name"],
-            model_size=record_data["model_size"],
-            error=error_msg,
-            started_at=record_data["created_at"],
-        )
-
-    # PENDING/STARTED等其他状态
-    return TrainStatus(
-        task_id=task_id,
-        status=task_state,
-        dataset_id=record_data["dataset_id"],
-        dataset_name=record_data["dataset_name"],
-        model_size=record_data["model_size"],
-        progress=0,
-        started_at=record_data["created_at"],
-    )
 
 
 @app.get("/models")
@@ -1903,9 +1751,10 @@ def train_model(
             )
             db.add(record)
             db.commit()
-            db.close()
         except Exception as e:
             print(f"保存训练记录失败: {e}")
+        finally:
+            db.close()
 
         # 更新最终进度
         stop_polling.set()
@@ -1945,9 +1794,10 @@ def train_model(
             )
             db.add(record)
             db.commit()
-            db.close()
         except Exception as db_err:
             print(f"保存失败记录失败: {db_err}")
+        finally:
+            db.close()
 
         # 返回错误而不是抛出异常，避免Celery的失败处理
         return {"error": str(exc), "status": "FAILED"}

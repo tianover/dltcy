@@ -15,7 +15,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 ## 常用命令
 
 ```bash
-# 开发环境（需同时运行前后端）
+# 开发环境（需同时运行前后端 + Redis）
 npm run dev                                        # 前端 (端口 3000，Vite proxy 转发 /api → 8000, /detection → 8001)
 uvicorn training_pipeline:app --host 0.0.0.0 --port 8000 --reload  # 训练 API
 uvicorn live_detection:app --host 0.0.0.0 --port 8001 --reload     # 检测 API
@@ -23,6 +23,9 @@ celery -A training_pipeline.celery_app worker --loglevel=info --concurrency=1  #
 
 # 服务看门狗（自动监控并重启后端服务）
 mkdir -p logs && ./scripts/watchdog.sh
+
+# Python 依赖
+pip install -r requirements.txt
 
 # 生产构建
 npm run build   # 前端打包到 dist/
@@ -46,7 +49,7 @@ docker compose down                     # 停止服务
 
 ### 后端职责
 - **检测 API (8001)**: 摄像头管理、报警历史、离线视频/图片分析；`/ws/{camera_id}` WebSocket 推送 base64 编码检测帧
-- **训练 API (8000)**: 数据集上传与管理、Celery 异步训练任务、模型下载
+- **训练 API (8000)**: 数据集上传与管理、Celery 异步训练任务、模型下载；**依赖 Redis** 进行 Celery broker
 
 ### 数据库表 (SQLite: `data/teatheft.db`)
 
@@ -75,17 +78,6 @@ docker compose down                     # 停止服务
 - 帧采样间隔 `FRAME_SKIP=3`，每隔3帧检测一次
 - 摄像头通过 WebSocket 连接时加载模型，断开时释放
 
-### WebSocket 消息格式 (`live_detection.py`)
-```json
-{
-  "type": "frame",
-  "jpeg_b64": "base64_encoded_jpeg",
-  "detections": [{"label": "person", "confidence": 0.92, "bbox": [x, y, w, h]}],
-  "stats": {"fps": 25, "detections": 3},
-  "alerts": [{"id": "uuid", "label": "person", "confidence": 0.92, "timestamp": 1234567890}]
-}
-```
-
 ### 标注格式
 YOLO 文本格式: `类别索引 x_center y_center width height` (归一化坐标 0-1)
 
@@ -94,6 +86,12 @@ YOLO 文本格式: `类别索引 x_center y_center width height` (归一化坐�
 - `fromYolo(line, w, h)` — YOLO 格式字符串 → 标注对象
 
 数据集导入使用 `JSZip` 库解压 ZIP 文件，支持 YOLO 标准结构：`images/train/*.jpg` + `labels/train/*.txt`
+
+### YOLO 类别索引偏移
+用户定义的类别索引在训练时会加上 **80**（YOLO COCO 80类），存储到 `labels/train/*.txt` 时使用 `80 + user_category_index`。`fromYolo` 解析时会反向减去 80。如果导入的数据集类别数 < 80，会出现负数索引 — 需要验证边界。
+
+### 文件上传/导入注意事项
+导入数据集后，图片以服务器 URL（如 `/api/uploads/xxx.jpg`）存储，原图 File 对象丢失。**导出上传时**需要从服务器重新下载图片重建 File 对象（见 `AnnotationPlatform.jsx` 中 blob URL 处理逻辑）。本地拖入的图片保留原始 File 对象，不经过此路径。
 
 ## 认证机制 (`auth_middleware.py`)
 - JWT 认证可通过 `JWT_ENABLED=true/false` 环境变量开启/关闭（默认关闭）
@@ -125,6 +123,7 @@ YOLO 文本格式: `类别索引 x_center y_center width height` (归一化坐�
 | `live_detection.py` | 检测后端：WebSocket 流处理、OpenCV 帧读取、YOLO 推理 |
 | `training_pipeline.py` | 训练后端：数据集管理、Celery 任务、MinIO 上传 |
 | `scripts/watchdog.sh` | 服务看门狗脚本，自动监控并重启后端服务 |
+| `scripts/coco2yolo.py` | COCO 格式数据集转换为 YOLO 格式 |
 
 ## CSS 主题变量 (`index.html`)
 
@@ -159,3 +158,8 @@ starlette.formparsers.MultiPartParser.__init__ = _patched_MultiPartParser_init
 ```
 
 此补丁必须在 FastAPI 导入前执行，否则不生效。
+
+### 线程安全
+`live_detection.py` 中的全局变量通过 `threading.Lock()` 保护：
+- `labels_lock` — 保护 `LABELS` 的并发读写
+- `alerts_lock` — 保护 `alerts[]` 列表的并发修改
