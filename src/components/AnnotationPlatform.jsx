@@ -61,79 +61,66 @@ function fileToBase64(file) {
   })
 }
 
-// 保存到 localStorage（图片转为 base64）
-async function saveToStorage(files, originalFiles) {
+// 保存到服务器
+async function saveToStorage(files, labels) {
   try {
-    // 创建文件名到原始文件的映射
-    const fileMap = new Map()
-    for (const f of originalFiles || []) {
-      fileMap.set(f.name, f)
+    const response = await fetch(`${TRAINING_API}/annotations/save`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ files, labels }),
+    })
+    if (!response.ok) {
+      const err = await response.json()
+      throw new Error(err.detail || '保存失败')
     }
-
-    const data = await Promise.all(files.map(async (f) => {
-      // 尝试从 originalFiles 获取图片数据
-      let imageData = f.imageData
-      if (!imageData && fileMap.has(f.name)) {
-        const origFile = fileMap.get(f.name)
-        imageData = await fileToBase64(origFile)
-      }
-      return {
-        ...f,
-        imageData,  // base64 格式的图片数据
-        url: undefined,  // 不需要存 blob URL
-      }
-    }))
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(data))
+    return await response.json()
   } catch (e) {
-    if (e.name === 'QuotaExceededError') {
-      console.warn('存储空间不足，数据量过大。标注数据将继续保留在内存中，关闭页面后需要重新导入。')
-      // 尝试只保存不含图片的数据（标注信息）
-      try {
-        const minimalData = files.map(f => ({
-          id: f.id,
-          name: f.name,
-          type: f.type,
-          annotations: f.annotations,
-          naturalW: f.naturalW,
-          naturalH: f.naturalH,
-        }))
-        localStorage.setItem(STORAGE_KEY + '_minimal', JSON.stringify(minimalData))
-      } catch (e2) {
-        console.error('最小化保存也失败:', e2)
-      }
-    } else {
-      console.error('保存失败:', e)
-    }
+    console.error('保存失败:', e)
+    throw e
   }
 }
 
-// 从 localStorage 加载
-function loadFromStorage() {
+// 上传图片到服务器
+async function uploadImageToServer(file) {
+  const formData = new FormData()
+  formData.append('file', file)
+  const response = await fetch(`${TRAINING_API}/annotations/images/upload`, {
+    method: 'POST',
+    body: formData,
+  })
+  if (!response.ok) {
+    throw new Error('图片上传失败')
+  }
+  return await response.json()
+}
+
+// 从服务器加载
+async function loadFromStorage() {
   try {
-    const data = localStorage.getItem(STORAGE_KEY)
-    if (data) {
-      const parsed = JSON.parse(data)
-      // 将 base64 转换为 blob URL
-      return parsed.map(f => ({
-        ...f,
-        url: f.imageData ? f.imageData : f.url,
-      }))
+    const response = await fetch(`${TRAINING_API}/annotations/load`)
+    if (!response.ok) {
+      if (response.status === 404) return { files: [], labels: [] }
+      throw new Error('加载失败')
     }
-    // 尝试加载最小化保存的数据（不含图片）
-    const minimalData = localStorage.getItem(STORAGE_KEY + '_minimal')
-    if (minimalData) {
-      console.warn('使用最小化备份数据，图片数据已丢失，需要重新导入。')
-      const parsed = JSON.parse(minimalData)
-      return parsed.map(f => ({
-        ...f,
-        url: undefined,
-        imageData: undefined,
-      }))
-    }
-    return []
+    const data = await response.json()
+    // 转换格式：将 imageUrl 设置为 url
+    const files = (data.files || []).map(f => ({
+      ...f,
+      url: f.imageUrl || f.url,
+    }))
+    return { files, labels: data.labels || [] }
   } catch (e) {
     console.error('加载失败:', e)
-    return []
+    return { files: [], labels: [] }
+  }
+}
+
+// 清空服务器数据
+async function clearServerStorage() {
+  try {
+    await fetch(`${TRAINING_API}/annotations/clear`, { method: 'DELETE' })
+  } catch (e) {
+    console.error('清空失败:', e)
   }
 }
 
@@ -332,27 +319,51 @@ async function saveDataset() {
 }
 
 const styles = {
+  pageWrapper: {
+    padding: '24px 28px',
+    height: '100%',
+    display: 'flex',
+    flexDirection: 'column',
+    minHeight: 0,
+    overflow: 'hidden',
+    background: 'linear-gradient(180deg, rgba(0,245,255,0.02) 0%, rgba(59,130,246,0.02) 100%)',
+  },
+  header: {
+    display: 'flex',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    marginBottom: 20,
+    flexShrink: 0,
+    padding: '16px 20px',
+    background: 'linear-gradient(135deg, rgba(20,24,40,0.9) 0%, rgba(30,35,55,0.9) 100%)',
+    border: '1px solid var(--color-border)',
+    borderRadius: 14,
+    boxShadow: '0 4px 24px rgba(0,0,0,0.3)',
+  },
   card: {
-    background: 'linear-gradient(135deg, var(--color-bg-card) 0%, var(--color-bg-secondary) 100%)',
+    background: 'linear-gradient(135deg, rgba(20,24,40,0.95) 0%, rgba(25,28,45,0.95) 100%)',
     border: '1px solid var(--color-border)',
     borderRadius: 16,
     padding: 20,
     overflow: 'hidden',
+    backdropFilter: 'blur(10px)',
   },
   cardHeader: {
-    background: 'linear-gradient(135deg, rgba(0, 245, 255, 0.05) 0%, rgba(59, 130, 246, 0.05) 100%)',
+    background: 'linear-gradient(135deg, rgba(0, 245, 255, 0.08) 0%, rgba(59, 130, 246, 0.08) 100%)',
     borderBottom: '1px solid var(--color-border)',
     margin: '-20px -20px 20px -20px',
     padding: '16px 20px',
     borderRadius: '16px 16px 0 0',
   },
   statCard: {
-    background: 'linear-gradient(135deg, var(--color-bg-card) 0%, var(--color-bg-secondary) 100%)',
+    background: 'linear-gradient(135deg, rgba(20,24,40,0.9) 0%, rgba(25,28,45,0.9) 100%)',
     border: '1px solid var(--color-border)',
-    borderRadius: 12,
+    borderRadius: 14,
     padding: '16px 20px',
     position: 'relative',
     overflow: 'hidden',
+    transition: 'all 0.3s ease',
+    cursor: 'default',
   },
   statCardGlow: {
     position: 'absolute',
@@ -383,19 +394,68 @@ const styles = {
     fontSize: 13,
     fontWeight: 600,
     cursor: 'pointer',
-    transition: 'all 0.2s',
-    boxShadow: 'var(--glow-cyan)',
+    transition: 'all 0.25s ease',
+    boxShadow: '0 4px 15px rgba(0,245,255,0.3)',
+    display: 'flex',
+    alignItems: 'center',
+    gap: 8,
   },
   buttonSecondary: {
     padding: '10px 20px',
     borderRadius: 8,
     border: '1px solid var(--color-border)',
-    background: 'var(--color-bg-secondary)',
+    background: 'rgba(255,255,255,0.05)',
     color: 'var(--color-text-primary)',
     fontSize: 13,
     fontWeight: 600,
     cursor: 'pointer',
-    transition: 'all 0.2s',
+    transition: 'all 0.25s ease',
+    backdropFilter: 'blur(10px)',
+  },
+  importButton: {
+    padding: '10px 20px',
+    borderRadius: 8,
+    border: 'none',
+    background: 'linear-gradient(135deg, #667eea 0%, #764ba2 100%)',
+    color: '#fff',
+    fontSize: 13,
+    fontWeight: 600,
+    cursor: 'pointer',
+    transition: 'all 0.25s ease',
+    boxShadow: '0 4px 15px rgba(102, 126, 234, 0.35)',
+    display: 'flex',
+    alignItems: 'center',
+    gap: 8,
+  },
+  dangerButton: {
+    padding: '10px 20px',
+    borderRadius: 8,
+    border: 'none',
+    background: 'linear-gradient(135deg, #ef4444 0%, #dc2626 100%)',
+    color: '#fff',
+    fontSize: 13,
+    fontWeight: 600,
+    cursor: 'pointer',
+    transition: 'all 0.25s ease',
+    boxShadow: '0 4px 15px rgba(239,68,68,0.3)',
+    display: 'flex',
+    alignItems: 'center',
+    gap: 8,
+  },
+  successButton: {
+    padding: '10px 20px',
+    borderRadius: 8,
+    border: 'none',
+    background: 'linear-gradient(135deg, #10b981 0%, #059669 100%)',
+    color: '#fff',
+    fontSize: 13,
+    fontWeight: 600,
+    cursor: 'pointer',
+    transition: 'all 0.25s ease',
+    boxShadow: '0 4px 15px rgba(16,185,129,0.3)',
+    display: 'flex',
+    alignItems: 'center',
+    gap: 8,
   },
   labelButton: {
     display: 'flex', alignItems: 'center', gap: 10,
@@ -405,6 +465,32 @@ const styles = {
     fontSize: 13, textAlign: 'left',
     transition: 'all 0.2s',
     width: '100%',
+  },
+  miniButton: {
+    padding: '5px 12px',
+    borderRadius: 6,
+    border: '1px solid var(--color-border)',
+    background: 'rgba(255,255,255,0.05)',
+    color: 'var(--color-text-secondary)',
+    fontSize: 12,
+    cursor: 'pointer',
+    transition: 'all 0.2s',
+    display: 'inline-flex',
+    alignItems: 'center',
+    gap: 6,
+  },
+  iconBtn: {
+    background: 'transparent',
+    border: 'none',
+    color: 'var(--color-text-muted)',
+    cursor: 'pointer',
+    fontSize: 14,
+    padding: '4px 8px',
+    borderRadius: 6,
+    transition: 'all 0.2s',
+    display: 'flex',
+    alignItems: 'center',
+    justifyContent: 'center',
   },
 }
 
@@ -427,8 +513,20 @@ function LabelPicker({ labels, active, onChange }) {
               borderLeft: active === l.id ? `3px solid ${l.color}` : '3px solid transparent',
               color: active === l.id ? l.color : 'var(--color-text-secondary)',
             }}
+            onMouseEnter={e => {
+              if (active !== l.id) {
+                e.currentTarget.style.background = 'rgba(255,255,255,0.04)'
+                e.currentTarget.style.color = 'var(--color-text-primary)'
+              }
+            }}
+            onMouseLeave={e => {
+              if (active !== l.id) {
+                e.currentTarget.style.background = 'transparent'
+                e.currentTarget.style.color = 'var(--color-text-secondary)'
+              }
+            }}
           >
-            <span style={{ width: 10, height: 10, borderRadius: 3, background: l.color, boxShadow: active === l.id ? `0 0 10px ${l.color}` : 'none' }} />
+            <span style={{ width: 10, height: 10, borderRadius: 3, background: l.color, boxShadow: active === l.id ? `0 0 10px ${l.color}` : 'none', transition: 'all 0.2s' }} />
             {l.name}
           </button>
         ))}
@@ -449,9 +547,12 @@ function FileList({ files, selected, onSelect, onDelete, onClear }) {
         <button
           onClick={onClear}
           style={{
-            background: 'transparent', border: 'none', color: 'var(--color-text-muted)',
-            cursor: 'pointer', fontSize: 11, padding: '4px 8px', borderRadius: 4, textAlign: 'right',
+            background: 'transparent', border: 'none', color: '#ef4444',
+            cursor: 'pointer', fontSize: 11, padding: '4px 8px', borderRadius: 4, alignSelf: 'flex-end',
+            transition: 'all 0.2s',
           }}
+          onMouseEnter={e => { e.currentTarget.style.color = '#f87171'; e.currentTarget.style.background = 'rgba(239,68,68,0.1)' }}
+          onMouseLeave={e => { e.currentTarget.style.color = '#ef4444'; e.currentTarget.style.background = 'transparent' }}
         >
           清空全部
         </button>
@@ -463,25 +564,40 @@ function FileList({ files, selected, onSelect, onDelete, onClear }) {
           style={{
             display: 'flex', alignItems: 'center', gap: 10, padding: '10px 12px',
             borderRadius: 8, cursor: 'pointer',
-            background: selected === f.id ? 'var(--color-bg-tertiary)' : 'transparent',
-            border: selected === f.id ? '1px solid var(--color-accent-cyan)' : '1px solid transparent',
+            background: selected === f.id ? 'rgba(0,245,255,0.08)' : 'transparent',
+            border: selected === f.id ? '1px solid rgba(0,245,255,0.3)' : '1px solid transparent',
             transition: 'all 0.2s',
           }}
+          onMouseEnter={e => {
+            if (selected !== f.id) {
+              e.currentTarget.style.background = 'rgba(255,255,255,0.03)'
+              e.currentTarget.style.borderColor = 'rgba(255,255,255,0.08)'
+            }
+          }}
+          onMouseLeave={e => {
+            if (selected !== f.id) {
+              e.currentTarget.style.background = 'transparent'
+              e.currentTarget.style.borderColor = 'transparent'
+            }
+          }}
         >
-          <span style={{ color: 'var(--color-accent-cyan)', fontSize: 16 }}>{f.type === 'video' ? '▶' : '○'}</span>
+          <span style={{ color: selected === f.id ? 'var(--color-accent-cyan)' : 'var(--color-text-muted)', fontSize: 16 }}>{f.type === 'video' ? '▶' : '○'}</span>
           <span style={{ flex: 1, fontSize: 12, color: 'var(--color-text-primary)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
             {f.name}
           </span>
-          <span style={{ fontSize: 11, color: 'var(--color-text-muted)', background: 'var(--color-bg-tertiary)', padding: '2px 8px', borderRadius: 4 }}>
+          <span style={{ fontSize: 11, color: 'var(--color-text-muted)', background: 'rgba(255,255,255,0.06)', padding: '2px 8px', borderRadius: 4 }}>
             {f.annotations.length}
           </span>
           <button
             onClick={(e) => { e.stopPropagation(); onDelete(f.id); }}
             style={{
               background: 'transparent', border: 'none', color: 'var(--color-text-muted)',
-              cursor: 'pointer', fontSize: 14, padding: '2px 6px', borderRadius: 4,
+              cursor: 'pointer', fontSize: 14, padding: '4px 8px', borderRadius: 4,
+              transition: 'all 0.2s',
             }}
             title="删除"
+            onMouseEnter={e => { e.currentTarget.style.color = '#ef4444'; e.currentTarget.style.background = 'rgba(239,68,68,0.15)' }}
+            onMouseLeave={e => { e.currentTarget.style.color = 'var(--color-text-muted)'; e.currentTarget.style.background = 'transparent' }}
           >
             ✕
           </button>
@@ -658,15 +774,25 @@ function UploadZone({ onFiles }) {
   const handleFiles = async (fileList) => {
     const arr = Array.from(fileList)
     const originalArr = Array.from(fileList)  // 保存原始文件
-    const processed = await Promise.all(arr.map(async (f, i) => ({
-      id: uuid(),
-      name: f.name,
-      url: URL.createObjectURL(f),
-      imageData: await fileToBase64(f),  // 保存 base64 供持久化
-      type: f.type.startsWith('video') ? 'video' : 'image',
-      _originalFile: originalArr[i],  // 保存原始文件引用
-      annotations: [],
-    })))
+    const processed = await Promise.all(arr.map(async (f, i) => {
+      // 上传图片到服务器获取 URL
+      let imageUrl = URL.createObjectURL(f)
+      try {
+        const uploaded = await uploadImageToServer(f)
+        imageUrl = uploaded.url  // 使用服务器返回的 URL
+      } catch (e) {
+        console.warn('图片上传失败，使用本地 URL:', e)
+      }
+      return {
+        id: uuid(),
+        name: f.name,
+        url: imageUrl,
+        imageUrl: imageUrl,  // 保存服务器 URL 供持久化
+        type: f.type.startsWith('video') ? 'video' : 'image',
+        _originalFile: originalArr[i],  // 保存原始文件引用
+        annotations: [],
+      }
+    }))
     onFiles(processed, originalArr)
   }
 
@@ -677,22 +803,29 @@ function UploadZone({ onFiles }) {
       onDrop={(e) => { e.preventDefault(); setDragging(false); handleFiles(e.dataTransfer.files); }}
       onClick={() => inputRef.current.click()}
       style={{
-        border: `2px dashed ${dragging ? 'var(--color-accent-cyan)' : 'var(--color-border)'}`,
+        border: `2px dashed ${dragging ? 'var(--color-accent-cyan)' : 'rgba(255,255,255,0.15)'}`,
         borderRadius: 12,
-        padding: '28px 20px',
+        padding: '24px 20px',
         textAlign: 'center',
         cursor: 'pointer',
-        background: dragging ? 'rgba(0, 245, 255, 0.05)' : 'transparent',
-        transition: 'all 0.2s',
+        background: dragging ? 'rgba(0, 245, 255, 0.08)' : 'rgba(255,255,255,0.02)',
+        transition: 'all 0.25s ease',
+        boxShadow: dragging ? '0 0 20px rgba(0,245,255,0.1)' : 'none',
       }}
     >
       <input ref={inputRef} type="file" multiple accept="image/*,video/*" style={{ display: 'none' }} onChange={(e) => handleFiles(e.target.files)} />
-      <div style={{ fontSize: 24, marginBottom: 8 }}>⬡</div>
-      <p style={{ margin: 0, fontSize: 13, color: 'var(--color-text-secondary)' }}>
+      <div style={{ width: 40, height: 40, borderRadius: 10, background: 'linear-gradient(135deg, rgba(0,245,255,0.1) 0%, rgba(59,130,246,0.1) 100%)', border: '1px solid rgba(0,245,255,0.2)', display: 'flex', alignItems: 'center', justifyContent: 'center', margin: '0 auto 10px', boxShadow: '0 0 15px rgba(0,245,255,0.1)' }}>
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="var(--color-accent-cyan)" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+          <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
+          <polyline points="17 8 12 3 7 8"/>
+          <line x1="12" y1="3" x2="12" y2="15"/>
+        </svg>
+      </div>
+      <p style={{ margin: 0, fontSize: 13, color: 'var(--color-text-secondary)', fontWeight: 500 }}>
         拖放文件或点击上传
       </p>
-      <p style={{ margin: '4px 0 0', fontSize: 11, color: 'var(--color-text-muted)' }}>
-        支持图片和视频格式
+      <p style={{ margin: '6px 0 0', fontSize: 11, color: 'var(--color-text-muted)' }}>
+        支持 JPG, PNG, MP4 等格式
       </p>
     </div>
   )
@@ -738,19 +871,30 @@ export default function AnnotationPlatform() {
 
   // 初始化时加载保存的数据
   useEffect(() => {
-    const saved = loadFromStorage()
-    if (saved.length > 0) {
-      setFiles(saved)
-      if (saved[0]) setSelected(saved[0].id)
+    async function initLoad() {
+      try {
+        const { files: savedFiles, labels: savedLabels } = await loadFromStorage()
+        if (savedFiles && savedFiles.length > 0) {
+          setFiles(savedFiles)
+          if (savedFiles[0]) setSelected(savedFiles[0].id)
+        }
+        if (savedLabels && savedLabels.length > 0) {
+          setLabels(savedLabels)
+          setActiveLabel(savedLabels[0].id)
+        }
+      } catch (e) {
+        console.warn('加载保存数据失败:', e)
+      }
     }
+    initLoad()
   }, [])
 
   // 数据变化时自动保存
   useEffect(() => {
     if (files.length > 0) {
-      saveToStorage(files)
+      saveToStorage(files, labels).catch(e => console.warn('自动保存失败:', e))
     }
-  }, [files])
+  }, [files, labels])
 
   const addFiles = (newFiles, originalFiles = []) => {
     setOriginalFiles((prev) => [...prev, ...originalFiles])
@@ -762,19 +906,29 @@ export default function AnnotationPlatform() {
   }
 
   const deleteFile = (id) => {
+    // 找到要删除的文件，获取其 imageUrl
+    const fileToDelete = files.find((f) => f.id === id)
+    if (fileToDelete?.imageUrl) {
+      // 提取图片 ID（从 URL 路径 /annotations/images/{id}）
+      const match = fileToDelete.imageUrl.match(/\/annotations\/images\/([^/]+)/)
+      if (match) {
+        const imageId = match[1]
+        fetch(`${TRAINING_API}/annotations/images/${imageId}`, { method: 'DELETE' })
+          .catch(e => console.warn('删除服务器图片失败:', e))
+      }
+    }
     setFiles((prev) => {
       const next = prev.filter((f) => f.id !== id)
-      if (next.length === 0) localStorage.removeItem(STORAGE_KEY)
       return next
     })
     setSelected((s) => (s === id ? null : s))
   }
 
-  const clearAll = () => {
+  const clearAll = async () => {
     setFiles([])
     setOriginalFiles([])
     setSelected(null)
-    localStorage.removeItem(STORAGE_KEY)
+    await clearServerStorage()
   }
 
   const updateAnnotations = (fileId, annotations) => {
@@ -784,23 +938,32 @@ export default function AnnotationPlatform() {
   // 导入本地 YOLO 数据集（从压缩包）
   async function importLocalDataset(zipFile) {
     setImporting(true)
+    setUploadStatus('正在上传图片...')
     try {
-      // 解压压缩包
+      // 先批量上传ZIP中的图片到服务器
+      const formData = new FormData()
+      formData.append('file', zipFile)
+      const uploadRes = await fetch(`${TRAINING_API}/annotations/images/batch-upload`, {
+        method: 'POST',
+        body: formData,
+      })
+      if (!uploadRes.ok) {
+        throw new Error('批量上传图片失败')
+      }
+      const { images: imageMap } = await uploadRes.json()
+      setUploadStatus('正在解析标注数据...')
+
+      // 解压压缩包获取标注
       const zip = new JSZip()
       const zipContents = await zip.loadAsync(zipFile)
 
-      // 收集图片和标注文件（过滤掉 macOS 的 ._ 文件）
-      const imageFiles = []
+      // 收集标注文件（过滤掉 macOS 的 ._ 文件）
       const labelFiles = []
-
       for (const [filename, file] of Object.entries(zipContents.files)) {
         if (file.dir) continue
-        // 跳过 macOS 的 ._ 隐藏文件（如 images/train/._xxx.jpg）
         if (filename.includes('/._') || filename.startsWith('._')) continue
         const ext = filename.split('.').pop().toLowerCase()
-        if (['jpg', 'jpeg', 'png'].includes(ext)) {
-          imageFiles.push({ filename, file })
-        } else if (ext === 'txt') {
+        if (ext === 'txt') {
           labelFiles.push({ filename, file })
         }
       }
@@ -815,14 +978,14 @@ export default function AnnotationPlatform() {
       // 获取当前类别（用于 fromYolo）
       const currentLabels = labels
 
+      // 收集所有图片文件名（从imageMap的key获取）
+      const imageFilenames = Object.keys(imageMap)
       const importedFiles = []
 
-      for (const { filename } of imageFiles) {
+      for (const filename of imageFilenames) {
         try {
-          // 获取文件
-          const fileObj = zipContents.files[filename]
-          const blob = await fileObj.async('blob')
-          const imgUrl = URL.createObjectURL(blob)
+          const imgInfo = imageMap[filename]
+          const imgUrl = imgInfo.url
 
           // 查找对应的标注文件
           const baseName = filename.replace(/\.[^.]+$/, '.txt')
@@ -855,40 +1018,40 @@ export default function AnnotationPlatform() {
             annotations = lines.map(line => fromYolo(line, dimensions.w, dimensions.h, currentLabels)).filter(Boolean)
           }
 
-          // 获取图片 base64 用于存储
-          const imageData = await fileToBase64(new File([blob], filename.split('/').pop(), { type: blob.type || 'image/jpeg' }))
-
           importedFiles.push({
             id: uuid(),
             name: filename.split('/').pop(),  // 只保留文件名
             url: imgUrl,
-            imageData,
+            imageUrl: imgUrl,
             type: 'image',
             annotations,
             naturalW: dimensions.w,
             naturalH: dimensions.h,
           })
         } catch (e) {
-          console.error(`导入图片 ${filename} 失败:`, e)
+          console.error(`处理图片 ${filename} 失败:`, e)
         }
       }
 
       if (importedFiles.length === 0) {
         setImporting(false)
+        setUploadStatus(null)
         return { success: false, message: '数据集为空或导入失败' }
       }
 
-// 设置文件列表
+      // 设置文件列表
       setFiles(importedFiles)
-      setOriginalFiles([])  // 导入的数据没有原始 File 对象引用，需要从 imageData 或 url 重建
+      setOriginalFiles([])
       if (importedFiles[0]) setSelected(importedFiles[0].id)
       setCurrentDatasetName(zipFile.name.replace('.zip', '') || 'imported_dataset')
       setShowImportModal(false)
       setImporting(false)
+      setUploadStatus(null)
 
       return { success: true }
     } catch (e) {
       setImporting(false)
+      setUploadStatus(null)
       return { success: false, message: `导入失败: ${e.message}` }
     }
   }
@@ -904,99 +1067,140 @@ export default function AnnotationPlatform() {
   }
 
   return (
-    <div style={{ padding: 0, height: '100%', display: 'flex', flexDirection: 'column', minHeight: 0, overflow: 'hidden' }}>
+    <div style={styles.pageWrapper}>
       {/* Header */}
-      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 16, flexShrink: 0 }}>
-        <div>
-          <h2 style={{ margin: 0, fontSize: 20, fontWeight: 600 }}>数据标注平台</h2>
-          <p style={{ margin: '4px 0 0', fontSize: 13, color: 'var(--color-text-muted)' }}>
-            上传图片/视频并标注目标框
-          </p>
+      <div style={styles.header}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 16 }}>
+          <div style={{
+            width: 44,
+            height: 44,
+            borderRadius: 12,
+            background: 'linear-gradient(135deg, rgba(0,245,255,0.15) 0%, rgba(59,130,246,0.15) 100%)',
+            border: '1px solid rgba(0,245,255,0.3)',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            boxShadow: '0 0 20px rgba(0,245,255,0.15)',
+          }}>
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="var(--color-accent-cyan)" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+              <rect x="3" y="3" width="18" height="18" rx="2"/>
+              <path d="M9 9h6v6H9z"/>
+            </svg>
+          </div>
+          <div>
+            <h2 style={{ margin: 0, fontSize: 18, fontWeight: 700, color: 'var(--color-text-primary)', letterSpacing: '0.5px' }}>数据标注平台</h2>
+            <p style={{ margin: '4px 0 0', fontSize: 12, color: 'var(--color-text-muted)' }}>
+              上传图片/视频 · 绘制目标框 · 导出 YOLO 格式
+            </p>
+          </div>
         </div>
-        <button
-          onClick={() => {
-            setImportZipFile(null)
-            setShowImportModal(true)
-          }}
-          style={{
-            ...styles.buttonSecondary,
-            marginRight: 12,
-          }}
-        >
-          导入数据集
-        </button>
-        <button
-          onClick={() => exportYolo(files, labels)}
-          disabled={stats.total === 0}
-          style={{
-            ...styles.buttonPrimary,
-            opacity: stats.total > 0 ? 1 : 0.4,
-            cursor: stats.total > 0 ? 'pointer' : 'default',
-          }}
-        >
-          导出 YOLO
-        </button>
-        <button
-          onClick={async () => {
-            setUploading(true)
-            setUploadStatus(null)
-            const result = currentDatasetId
-              ? await saveDataset()
-              : await uploadToTraining(files, originalFiles, labels)
-            setUploading(false)
-            setUploadStatus(result)
-          }}
-          disabled={uploading || stats.total === 0}
-          style={{
-            ...styles.buttonPrimary,
-            opacity: uploading || stats.total === 0 ? 0.4 : 1,
-            cursor: uploading || stats.total === 0 ? 'default' : 'pointer',
-            marginLeft: 12,
-            background: currentDatasetId
-              ? 'linear-gradient(135deg, #10b981 0%, #059669 100%)'
-              : undefined,
-          }}
-        >
-          {uploading ? (currentDatasetId ? '保存中...' : '上传中...') : (currentDatasetId ? '保存修改' : '上传训练')}
-        </button>
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-evenly', width: '100%' }}>
+          <button
+            onClick={() => {
+              setImportZipFile(null)
+              setShowImportModal(true)
+            }}
+            style={styles.importButton}
+            onMouseEnter={e => {
+              e.currentTarget.style.boxShadow = '0 6px 20px rgba(102, 126, 234, 0.5)'
+              e.currentTarget.style.transform = 'translateY(-2px)'
+            }}
+            onMouseLeave={e => {
+              e.currentTarget.style.boxShadow = '0 4px 15px rgba(102, 126, 234, 0.35)'
+              e.currentTarget.style.transform = 'translateY(0)'
+            }}
+          >
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
+              <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
+              <polyline points="17 8 12 3 7 8"/>
+              <line x1="12" y1="3" x2="12" y2="15"/>
+            </svg>
+            导入数据集
+          </button>
+          <button
+            onClick={() => exportYolo(files, labels)}
+            disabled={stats.total === 0}
+            style={{
+              ...styles.buttonPrimary,
+              opacity: stats.total > 0 ? 1 : 0.4,
+              cursor: stats.total > 0 ? 'pointer' : 'default',
+            }}
+            onMouseEnter={e => {
+              if (stats.total > 0) {
+                e.currentTarget.style.boxShadow = '0 6px 20px rgba(0,245,255,0.45)'
+                e.currentTarget.style.transform = 'translateY(-2px)'
+              }
+            }}
+            onMouseLeave={e => {
+              e.currentTarget.style.boxShadow = '0 4px 15px rgba(0,245,255,0.3)'
+              e.currentTarget.style.transform = 'translateY(0)'
+            }}
+          >
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
+              <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
+              <polyline points="7 10 12 15 17 10"/>
+              <line x1="12" y1="15" x2="12" y2="3"/>
+            </svg>
+            导出 YOLO
+          </button>
+          <button
+            onClick={async () => {
+              setUploading(true)
+              setUploadStatus(null)
+              const result = currentDatasetId
+                ? await saveDataset()
+                : await uploadToTraining(files, originalFiles, labels)
+              setUploading(false)
+              setUploadStatus(result)
+            }}
+            disabled={uploading || stats.total === 0}
+            style={{
+              ...styles.successButton,
+              opacity: uploading || stats.total === 0 ? 0.5 : 1,
+              cursor: uploading || stats.total === 0 ? 'default' : 'pointer',
+              marginLeft: 0,
+            }}
+            onMouseEnter={e => {
+              if (uploading || stats.total === 0) return
+              e.currentTarget.style.boxShadow = '0 6px 20px rgba(16,185,129,0.45)'
+              e.currentTarget.style.transform = 'translateY(-2px)'
+            }}
+            onMouseLeave={e => {
+              e.currentTarget.style.boxShadow = '0 4px 15px rgba(16,185,129,0.3)'
+              e.currentTarget.style.transform = 'translateY(0)'
+            }}
+          >
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
+              <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
+              <polyline points="17 8 12 3 7 8"/>
+              <line x1="12" y1="3" x2="12" y2="15"/>
+            </svg>
+            {uploading ? (currentDatasetId ? '保存中...' : '上传中...') : (currentDatasetId ? '保存修改' : '上传训练')}
+          </button>
+        </div>
       </div>
-      {uploadStatus && (
-        <div style={{
-          marginBottom: 12,
-          padding: '8px 12px',
-          borderRadius: 8,
-          background: uploadStatus.success ? 'rgba(16, 185, 129, 0.1)' : 'rgba(239, 68, 68, 0.1)',
-          border: `1px solid ${uploadStatus.success ? '#10b981' : '#ef4444'}`,
-          color: uploadStatus.success ? '#10b981' : '#ef4444',
-          fontSize: 13,
-          flexShrink: 0,
-        }}>
-          {uploadStatus.success
-            ? `✓ 上传成功! 数据集: ${uploadStatus.dataset?.id}`
-            : `✗ ${uploadStatus.message}`}
-        </div>
-      )}
 
       {/* Stats */}
-      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: 16, marginBottom: 16, flexShrink: 0 }}>
-        <div style={styles.statCard}>
-          <div style={styles.statCardGlow} />
-          <p style={{ margin: 0, fontSize: 11, color: 'var(--color-text-muted)', textTransform: 'uppercase', letterSpacing: '1px' }}>文件数量</p>
-          <p style={{ margin: '4px 0 0', fontSize: 28, fontWeight: 600, color: 'var(--color-accent-cyan)' }}>{files.length}</p>
-        </div>
-        <div style={styles.statCard}>
-          <div style={{ ...styles.statCardGlow, background: 'var(--color-accent-blue)' }} />
-          <p style={{ margin: 0, fontSize: 11, color: 'var(--color-text-muted)', textTransform: 'uppercase', letterSpacing: '1px' }}>标注总数</p>
-          <p style={{ margin: '4px 0 0', fontSize: 28, fontWeight: 600, color: 'var(--color-accent-blue)' }}>{stats.total}</p>
-        </div>
-        {stats.byLabel.filter((l) => l.count > 0).slice(0, 2).map((l) => (
-          <div key={l.id} style={styles.statCard}>
-            <div style={{ ...styles.statCardGlow, background: l.color }} />
-            <div style={{ display: 'flex', alignItems: 'center', gap: 6, marginBottom: 4 }}>
-              <span style={{ width: 8, height: 8, borderRadius: 2, background: l.color }} />
-              <p style={{ margin: 0, fontSize: 11, color: 'var(--color-text-muted)', textTransform: 'uppercase', letterSpacing: '1px' }}>{l.name}</p>
-            </div>
-            <p style={{ margin: 0, fontSize: 28, fontWeight: 600, color: l.color }}>{l.count}</p>
+      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: 14, marginBottom: 16, flexShrink: 0 }}>
+        {[{ label: '文件数量', value: files.length, color: 'var(--color-accent-cyan)', glow: 'var(--glow-cyan)' },
+          { label: '标注总数', value: stats.total, color: 'var(--color-accent-blue)', glow: '0 0 15px rgba(59,130,246,0.4)' },
+          ...stats.byLabel.filter((l) => l.count > 0).slice(0, 2).map(l => ({ label: l.name, value: l.count, color: l.color, glow: `0 0 15px ${l.color}66` }))
+        ].map((stat, i) => (
+          <div key={i} style={styles.statCard}
+            onMouseEnter={e => {
+              e.currentTarget.style.borderColor = stat.color + '66'
+              e.currentTarget.style.boxShadow = `0 8px 32px rgba(0,0,0,0.3), ${stat.glow}`
+              e.currentTarget.style.transform = 'translateY(-2px)'
+            }}
+            onMouseLeave={e => {
+              e.currentTarget.style.borderColor = 'var(--color-border)'
+              e.currentTarget.style.boxShadow = 'none'
+              e.currentTarget.style.transform = 'translateY(0)'
+            }}
+          >
+            <div style={{ ...styles.statCardGlow, background: stat.color, boxShadow: stat.glow }} />
+            <p style={{ margin: 0, fontSize: 11, color: 'var(--color-text-muted)', textTransform: 'uppercase', letterSpacing: '1px' }}>{stat.label}</p>
+            <p style={{ margin: '6px 0 0', fontSize: 30, fontWeight: 700, color: stat.color, letterSpacing: '-1px' }}>{stat.value}</p>
           </div>
         ))}
       </div>
@@ -1028,8 +1232,15 @@ export default function AnnotationPlatform() {
           ) : (
             <div style={{ flex: 1, display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
               <div style={{ textAlign: 'center' }}>
-                <div style={{ fontSize: 48, marginBottom: 16, opacity: 0.3 }}>◐</div>
-                <p style={{ color: 'var(--color-text-muted)', fontSize: 14 }}>请选择文件开始标注</p>
+                <div style={{ width: 72, height: 72, borderRadius: 20, background: 'linear-gradient(135deg, rgba(0,245,255,0.08) 0%, rgba(59,130,246,0.08) 100%)', border: '1px dashed rgba(0,245,255,0.2)', display: 'flex', alignItems: 'center', justifyContent: 'center', margin: '0 auto 20px', boxShadow: '0 0 30px rgba(0,245,255,0.08)' }}>
+                  <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="var(--color-accent-cyan)" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" style={{ opacity: 0.6 }}>
+                    <rect x="3" y="3" width="18" height="18" rx="2"/>
+                    <circle cx="8.5" cy="8.5" r="1.5"/>
+                    <polyline points="21 15 16 10 5 21"/>
+                  </svg>
+                </div>
+                <p style={{ color: 'var(--color-text-muted)', fontSize: 14, fontWeight: 500 }}>请选择文件开始标注</p>
+                <p style={{ color: 'var(--color-text-muted)', fontSize: 12, marginTop: 6, opacity: 0.6 }}>从左侧上传图片或视频</p>
               </div>
             </div>
           )}
@@ -1046,12 +1257,23 @@ export default function AnnotationPlatform() {
               {selectedFile.annotations.map((ann, idx) => {
                 const lbl = labels.find((l) => l.id === ann.label) || labels[0]
                 return (
-                  <div key={ann.id} style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 6, padding: '6px 10px', background: 'var(--color-bg-tertiary)', borderRadius: 6 }}>
-                    <span style={{ width: 8, height: 8, borderRadius: 2, background: lbl.color }} />
-                    <span style={{ fontSize: 12, flex: 1, color: 'var(--color-text-secondary)' }}>{lbl.name}</span>
+                  <div key={ann.id} style={{ display: 'flex', alignItems: 'center', gap: 10, marginBottom: 6, padding: '8px 12px', background: 'rgba(255,255,255,0.03)', border: '1px solid rgba(255,255,255,0.06)', borderRadius: 8, transition: 'all 0.2s' }}
+                    onMouseEnter={e => { e.currentTarget.style.background = 'rgba(255,255,255,0.06)'; e.currentTarget.style.borderColor = lbl.color + '44' }}
+                    onMouseLeave={e => { e.currentTarget.style.background = 'rgba(255,255,255,0.03)'; e.currentTarget.style.borderColor = 'rgba(255,255,255,0.06)' }}
+                  >
+                    <span style={{ width: 10, height: 10, borderRadius: 3, background: lbl.color, boxShadow: `0 0 8px ${lbl.color}66` }} />
+                    <span style={{ fontSize: 12, flex: 1, color: 'var(--color-text-secondary)', fontWeight: 500 }}>{lbl.name}</span>
+                    <span style={{ fontSize: 10, color: 'var(--color-text-muted)', background: 'rgba(255,255,255,0.05)', padding: '2px 6px', borderRadius: 4 }}>
+                      #{idx + 1}
+                    </span>
                     <button
                       onClick={() => updateAnnotations(selected, selectedFile.annotations.filter((_, i) => i !== idx))}
-                      style={{ background: 'none', border: 'none', cursor: 'pointer', color: 'var(--color-text-muted)', fontSize: 14 }}
+                      style={{
+                        background: 'none', border: 'none', cursor: 'pointer', color: 'var(--color-text-muted)',
+                        fontSize: 14, padding: '2px 8px', borderRadius: 4, transition: 'all 0.2s',
+                      }}
+                      onMouseEnter={e => { e.currentTarget.style.color = '#ef4444'; e.currentTarget.style.background = 'rgba(239,68,68,0.15)' }}
+                      onMouseLeave={e => { e.currentTarget.style.color = 'var(--color-text-muted)'; e.currentTarget.style.background = 'none' }}
                     >
                       ×
                     </button>
@@ -1093,11 +1315,24 @@ export default function AnnotationPlatform() {
                   })
                 }}
                 style={{
-                  background: 'var(--color-bg-tertiary)', border: '1px solid var(--color-border)',
-                  color: 'var(--color-text-secondary)', padding: '4px 10px', borderRadius: 6, fontSize: 11, cursor: 'pointer',
+                  ...styles.miniButton,
+                  border: '1px solid rgba(0,245,255,0.25)',
+                  color: 'var(--color-accent-cyan)',
+                  background: 'rgba(0,245,255,0.05)',
+                }}
+                onMouseEnter={e => {
+                  e.currentTarget.style.background = 'rgba(0,245,255,0.12)'
+                  e.currentTarget.style.borderColor = 'rgba(0,245,255,0.5)'
+                  e.currentTarget.style.boxShadow = '0 0 10px rgba(0,245,255,0.15)'
+                }}
+                onMouseLeave={e => {
+                  e.currentTarget.style.background = 'rgba(0,245,255,0.05)'
+                  e.currentTarget.style.borderColor = 'rgba(0,245,255,0.25)'
+                  e.currentTarget.style.boxShadow = 'none'
                 }}
               >
-                + 添加
+                <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
+                添加
               </button>
               <button
                 onClick={() => {
@@ -1112,10 +1347,23 @@ export default function AnnotationPlatform() {
                   })
                 }}
                 style={{
-                  background: 'var(--color-bg-tertiary)', border: '1px solid var(--color-border)',
-                  color: 'var(--color-text-secondary)', padding: '4px 10px', borderRadius: 6, fontSize: 11, cursor: 'pointer',
+                  ...styles.miniButton,
+                  border: '1px solid rgba(239,68,68,0.25)',
+                  color: '#ef4444',
+                  background: 'rgba(239,68,68,0.05)',
+                }}
+                onMouseEnter={e => {
+                  e.currentTarget.style.background = 'rgba(239,68,68,0.12)'
+                  e.currentTarget.style.borderColor = 'rgba(239,68,68,0.5)'
+                  e.currentTarget.style.boxShadow = '0 0 10px rgba(239,68,68,0.15)'
+                }}
+                onMouseLeave={e => {
+                  e.currentTarget.style.background = 'rgba(239,68,68,0.05)'
+                  e.currentTarget.style.borderColor = 'rgba(239,68,68,0.25)'
+                  e.currentTarget.style.boxShadow = 'none'
                 }}
               >
+                <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14H6L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/><path d="M9 6V4h6v2"/></svg>
                 删除当前
               </button>
             </div>
@@ -1127,13 +1375,25 @@ export default function AnnotationPlatform() {
       {showImportModal && (
         <div style={{
           position: 'fixed', top: 0, left: 0, right: 0, bottom: 0,
-          background: 'rgba(0,0,0,0.7)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 1000,
+          background: 'rgba(0,0,0,0.75)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 1000,
+          backdropFilter: 'blur(4px)',
         }}>
           <div style={{
-            background: 'var(--color-bg-card)', border: '1px solid var(--color-border)',
-            borderRadius: 16, padding: 24, width: 560, maxHeight: '85vh', overflow: 'auto',
+            background: 'linear-gradient(135deg, rgba(20,24,40,0.98) 0%, rgba(25,28,45,0.98) 100%)',
+            border: '1px solid var(--color-border)',
+            borderRadius: 20, padding: 28, width: 560, maxHeight: '85vh', overflow: 'auto',
+            boxShadow: '0 25px 60px rgba(0,0,0,0.5), 0 0 40px rgba(0,245,255,0.05)',
           }}>
-            <h3 style={{ margin: '0 0 20px', fontSize: 18 }}>导入本地数据集</h3>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 12, marginBottom: 20 }}>
+              <div style={{ width: 40, height: 40, borderRadius: 10, background: 'linear-gradient(135deg, rgba(102,126,234,0.2) 0%, rgba(118,75,162,0.2) 100%)', border: '1px solid rgba(102,126,234,0.3)', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#667eea" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                  <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
+                  <polyline points="17 8 12 3 7 8"/>
+                  <line x1="12" y1="3" x2="12" y2="15"/>
+                </svg>
+              </div>
+              <h3 style={{ margin: 0, fontSize: 18, fontWeight: 700, color: 'var(--color-text-primary)' }}>导入本地数据集</h3>
+            </div>
             <p style={{ margin: '0 0 16px', fontSize: 13, color: 'var(--color-text-muted)' }}>
               选择包含 YOLO 格式图片和标注文件的 ZIP 压缩包
             </p>
@@ -1152,15 +1412,33 @@ export default function AnnotationPlatform() {
                   }
                 }}
                 style={{
-                  border: '2px dashed var(--color-border)', borderRadius: 12, padding: 32,
+                  border: '2px dashed rgba(102,126,234,0.4)', borderRadius: 14, padding: 32,
                   textAlign: 'center', cursor: 'pointer',
-                  background: 'var(--color-bg-secondary)',
+                  background: 'rgba(102,126,234,0.05)',
+                  transition: 'all 0.25s ease',
+                }}
+                onMouseEnter={e => {
+                  e.currentTarget.style.borderColor = 'rgba(102,126,234,0.7)'
+                  e.currentTarget.style.background = 'rgba(102,126,234,0.1)'
+                  e.currentTarget.style.boxShadow = '0 0 20px rgba(102,126,234,0.1)'
+                }}
+                onMouseLeave={e => {
+                  e.currentTarget.style.borderColor = 'rgba(102,126,234,0.4)'
+                  e.currentTarget.style.background = 'rgba(102,126,234,0.05)'
+                  e.currentTarget.style.boxShadow = 'none'
                 }}
               >
-                <p style={{ margin: 0, color: 'var(--color-text-muted)', fontSize: 14 }}>
+                <div style={{ width: 44, height: 44, borderRadius: 12, background: 'rgba(102,126,234,0.1)', border: '1px solid rgba(102,126,234,0.2)', display: 'flex', alignItems: 'center', justifyContent: 'center', margin: '0 auto 12px' }}>
+                  <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#667eea" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                    <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
+                    <polyline points="17 8 12 3 7 8"/>
+                    <line x1="12" y1="3" x2="12" y2="15"/>
+                  </svg>
+                </div>
+                <p style={{ margin: 0, color: 'var(--color-text-secondary)', fontSize: 13, fontWeight: 500 }}>
                   点击选择 ZIP 压缩包或拖放到这里
                 </p>
-                <p style={{ margin: '8px 0 0', fontSize: 12, color: 'var(--color-text-muted)' }}>
+                <p style={{ margin: '8px 0 0', fontSize: 11, color: 'var(--color-text-muted)' }}>
                   支持 YOLO 标准结构：images/train/*.jpg + labels/train/*.txt
                 </p>
               </div>
@@ -1175,11 +1453,19 @@ export default function AnnotationPlatform() {
                 }}
               />
               {importZipFile && (
-                <div style={{ marginTop: 12, padding: 12, background: 'var(--color-bg-secondary)', borderRadius: 8 }}>
-                  <p style={{ margin: 0, fontSize: 13, fontWeight: 500 }}>{importZipFile.name}</p>
-                  <p style={{ margin: '4px 0 0', fontSize: 12, color: 'var(--color-text-muted)' }}>
-                    {(importZipFile.size / 1024 / 1024).toFixed(2)} MB
-                  </p>
+                <div style={{ marginTop: 12, padding: 14, background: 'rgba(102,126,234,0.08)', border: '1px solid rgba(102,126,234,0.2)', borderRadius: 10, display: 'flex', alignItems: 'center', gap: 12 }}>
+                  <div style={{ width: 36, height: 36, borderRadius: 8, background: 'rgba(102,126,234,0.15)', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#667eea" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                      <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/>
+                      <polyline points="14 2 14 8 20 8"/>
+                    </svg>
+                  </div>
+                  <div>
+                    <p style={{ margin: 0, fontSize: 13, fontWeight: 500, color: 'var(--color-text-primary)' }}>{importZipFile.name}</p>
+                    <p style={{ margin: '4px 0 0', fontSize: 12, color: '#667eea' }}>
+                      {(importZipFile.size / 1024 / 1024).toFixed(2)} MB
+                    </p>
+                  </div>
                 </div>
               )}
             </div>
@@ -1192,8 +1478,17 @@ export default function AnnotationPlatform() {
                   setImportZipFile(null)
                 }}
                 style={{
-                  flex: 1, background: 'var(--color-bg-tertiary)', border: '1px solid var(--color-border)',
-                  borderRadius: 8, padding: '12px 20px', color: 'var(--color-text-secondary)', cursor: 'pointer',
+                  ...styles.buttonSecondary,
+                  flex: 1,
+                  padding: '12px 20px',
+                }}
+                onMouseEnter={e => {
+                  e.currentTarget.style.background = 'rgba(255,255,255,0.1)'
+                  e.currentTarget.style.borderColor = 'rgba(255,255,255,0.2)'
+                }}
+                onMouseLeave={e => {
+                  e.currentTarget.style.background = 'rgba(255,255,255,0.05)'
+                  e.currentTarget.style.borderColor = 'var(--color-border)'
                 }}
               >
                 取消
@@ -1212,12 +1507,24 @@ export default function AnnotationPlatform() {
                 disabled={importing || !importZipFile}
                 style={{
                   flex: 1,
-                  background: !importZipFile ? 'var(--color-bg-tertiary)' : 'linear-gradient(135deg, var(--color-accent-cyan) 0%, var(--color-accent-blue) 100%)',
+                  background: !importZipFile ? 'rgba(255,255,255,0.05)' : 'linear-gradient(135deg, #667eea 0%, #764ba2 100%)',
                   border: 'none',
                   borderRadius: 8, padding: '12px 20px',
-                  color: importZipFile ? '#000' : 'var(--color-text-muted)',
+                  color: importZipFile ? '#fff' : 'var(--color-text-muted)',
                   fontWeight: 600, cursor: importZipFile ? 'pointer' : 'default',
                   opacity: importing ? 0.6 : 1,
+                  boxShadow: importZipFile ? '0 4px 15px rgba(102,126,234,0.35)' : 'none',
+                  transition: 'all 0.25s ease',
+                }}
+                onMouseEnter={e => {
+                  if (importZipFile && !importing) {
+                    e.currentTarget.style.boxShadow = '0 6px 20px rgba(102,126,234,0.5)'
+                    e.currentTarget.style.transform = 'translateY(-1px)'
+                  }
+                }}
+                onMouseLeave={e => {
+                  e.currentTarget.style.boxShadow = importZipFile ? '0 4px 15px rgba(102,126,234,0.35)' : 'none'
+                  e.currentTarget.style.transform = 'translateY(0)'
                 }}
               >
                 {importing ? '导入中...' : '导入'}

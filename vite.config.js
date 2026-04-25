@@ -17,6 +17,11 @@ export default defineConfig({
         rewrite: (path) => path.replace(/^\/detection/, ''),
         ws: true,
       },
+      '/annotations/images': {
+        target: 'http://localhost:8000',
+        changeOrigin: true,
+        rewrite: (path) => path.replace(/^\/annotations\/images/, '/annotations/images'),
+      },
     },
   },
 })

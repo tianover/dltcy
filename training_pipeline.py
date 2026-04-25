@@ -56,8 +56,13 @@ PRETRAINED_MODELS_ROOT = DATA_ROOT / "models" / "original"
 # 数据集保存目录
 DATASETS_ROOT = DATA_ROOT / "datasets"
 
+# 标注数据保存目录
+ANNOTATIONS_ROOT = DATA_ROOT / "annotations"
+# 标注图片存储目录
+ANNOTATION_IMAGES_ROOT = ANNOTATIONS_ROOT / "images"
+
 # 创建必要的目录
-for d in [MODELS_ROOT, PRETRAINED_MODELS_ROOT, DATASETS_ROOT]:
+for d in [MODELS_ROOT, PRETRAINED_MODELS_ROOT, DATASETS_ROOT, ANNOTATIONS_ROOT, ANNOTATION_IMAGES_ROOT]:
     d.mkdir(parents=True, exist_ok=True)
 
 # Redis连接地址（用于Celery）
@@ -445,6 +450,228 @@ def delete_dataset(dataset_id: str):
     # 删除目录
     shutil.rmtree(ds_path)
     return {"message": f"数据集 {dataset_id} 已删除"}
+
+
+# ==================== 标注数据管理 ====================
+
+class AnnotationFile(BaseModel):
+    """单个标注文件数据"""
+    id: str
+    name: str
+    type: str  # "image" or "video"
+    imageUrl: Optional[str] = None  # 图片 URL（从 /annotations/images/{id} 获取）
+    naturalW: Optional[int] = None
+    naturalH: Optional[int] = None
+    annotations: list = []
+
+class AnnotationData(BaseModel):
+    """标注会话数据"""
+    files: List[AnnotationFile]
+    labels: List[dict]
+
+class SaveAnnotationResponse(BaseModel):
+    success: bool
+    message: str
+    count: int = 0
+
+class ImageUploadResponse(BaseModel):
+    id: str
+    url: str
+    filename: str
+
+@app.post("/annotations/images/upload", response_model=ImageUploadResponse)
+async def upload_annotation_image(file: UploadFile = File(...)):
+    """
+    上传标注图片到服务器
+
+    Args:
+        file: 图片文件
+
+    Returns:
+        图片 ID 和 URL
+    """
+    if not file:
+        raise HTTPException(status_code=422, detail="没有文件")
+
+    # 生成唯一 ID
+    image_id = str(uuid.uuid4())[:12]
+    # 保留原始扩展名
+    ext = Path(file.filename).suffix if file.filename else '.jpg'
+    if ext.lower() not in ['.jpg', '.jpeg', '.png', '.gif', '.bmp', '.webp']:
+        ext = '.jpg'
+
+    dest_path = ANNOTATION_IMAGES_ROOT / f"{image_id}{ext}"
+
+    # 保存文件
+    with dest_path.open("wb") as f:
+        content = await file.read()
+        f.write(content)
+
+    return ImageUploadResponse(
+        id=image_id,
+        url=f"/annotations/images/{image_id}{ext}",
+        filename=file.filename or "image.jpg"
+    )
+
+@app.get("/annotations/images/{image_id}")
+def get_annotation_image(image_id: str):
+    """
+    获取标注图片
+
+    Args:
+        image_id: 图片 ID（可能含扩展名）
+
+    Returns:
+        图片文件
+    """
+    # 如果 image_id 包含扩展名，直接查找
+    if '.' in image_id:
+        img_path = ANNOTATION_IMAGES_ROOT / image_id
+        if img_path.exists():
+            return FileResponse(img_path)
+    else:
+        # 否则尝试各种扩展名
+        for ext in ['.jpg', '.jpeg', '.png', '.gif', '.bmp', '.webp']:
+            img_path = ANNOTATION_IMAGES_ROOT / f"{image_id}{ext}"
+            if img_path.exists():
+                return FileResponse(img_path)
+
+    raise HTTPException(status_code=404, detail="图片不存在")
+
+@app.delete("/annotations/images/{image_id}")
+def delete_annotation_image(image_id: str):
+    """
+    删除标注图片
+
+    Args:
+        image_id: 图片 ID（含扩展名）
+
+    Returns:
+        操作结果
+    """
+    deleted = False
+    for ext in ['.jpg', '.jpeg', '.png', '.gif', '.bmp', '.webp']:
+        img_path = ANNOTATION_IMAGES_ROOT / f"{image_id}{ext}"
+        if img_path.exists():
+            img_path.unlink()
+            deleted = True
+            break
+
+    if not deleted:
+        raise HTTPException(status_code=404, detail="图片不存在")
+
+    return {"success": True, "message": "图片已删除"}
+
+@app.post("/annotations/images/batch-upload")
+async def batch_upload_images(file: UploadFile = File(...)):
+    """
+    批量上传标注图片（从ZIP包）
+
+    Args:
+        file: ZIP压缩包，包含图片文件
+
+    Returns:
+        图片ID和URL的映射 {filename: {id, url}}
+    """
+    import zipfile
+    import io
+
+    if not file:
+        raise HTTPException(status_code=422, detail="没有文件")
+
+    # 读取ZIP内容
+    zip_data = await file.read()
+    result = {}
+
+    try:
+        with zipfile.ZipFile(io.BytesIO(zip_data), 'r') as zf:
+            for filename in zf.namelist():
+                if filename.endswith('/') or filename.startswith('.'):
+                    continue  # 跳过目录和隐藏文件
+                if '/._' in filename or filename.startswith('._'):
+                    continue  # 跳过 macOS 的 AppleDouble 文件
+                ext = filename.split('.')[-1].lower()
+                if ext not in ['jpg', 'jpeg', 'png', 'gif', 'bmp', 'webp']:
+                    continue  # 只处理图片
+
+                # 生成唯一ID
+                image_id = str(uuid.uuid4())[:12]
+                img_ext = f".{ext}"
+                dest_path = ANNOTATION_IMAGES_ROOT / f"{image_id}{img_ext}"
+
+                # 解压并保存
+                img_data = zf.read(filename)
+                with dest_path.open("wb") as f:
+                    f.write(img_data)
+
+                result[filename] = {
+                    "id": image_id,
+                    "url": f"/annotations/images/{image_id}{img_ext}"
+                }
+    except zipfile.BadZipFile:
+        raise HTTPException(status_code=400, detail="无效的ZIP文件")
+
+    return {"images": result, "count": len(result)}
+
+@app.post("/annotations/save", response_model=SaveAnnotationResponse)
+async def save_annotations(data: AnnotationData):
+    """
+    保存标注数据到服务器
+
+    Args:
+        data: 包含所有标注文件的数据
+
+    Returns:
+        保存结果
+    """
+    if not data.files:
+        raise HTTPException(status_code=422, detail="没有数据可保存")
+
+    # 保存到文件
+    ann_file = ANNOTATIONS_ROOT / "current.json"
+    ann_file.write_text(data.model_dump_json())
+    return SaveAnnotationResponse(
+        success=True,
+        message="标注数据已保存",
+        count=len(data.files)
+    )
+
+@app.get("/annotations/load", response_model=AnnotationData)
+def load_annotations():
+    """
+    从服务器加载标注数据
+
+    Returns:
+        标注会话数据
+    """
+    ann_file = ANNOTATIONS_ROOT / "current.json"
+    if not ann_file.exists():
+        return AnnotationData(files=[], labels=[])
+
+    try:
+        content = ann_file.read_text()
+        return AnnotationData.model_validate_json(content)
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"加载失败: {str(e)}")
+
+@app.delete("/annotations/clear", response_model=dict)
+def clear_annotations():
+    """
+    清空所有标注数据
+
+    Returns:
+        操作结果
+    """
+    ann_file = ANNOTATIONS_ROOT / "current.json"
+    if ann_file.exists():
+        ann_file.unlink()
+
+    # 清空图片目录
+    if ANNOTATION_IMAGES_ROOT.exists():
+        for img_file in ANNOTATION_IMAGES_ROOT.iterdir():
+            img_file.unlink()
+
+    return {"success": True, "message": "标注数据已清空"}
 
 
 @app.get("/datasets/{dataset_id}/contents")
