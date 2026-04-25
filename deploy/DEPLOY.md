@@ -148,7 +148,7 @@ docker load -i dltcy_images.tar
 ```bash
 # 系统依赖 (Ubuntu)
 apt update
-apt install -y python3.11 python3-pip git ffmpeg libgl1 libglib2.0-0
+apt install -y python3.11 python3-pip git ffmpeg
 
 # Python 依赖
 pip install -r requirements.txt
@@ -497,7 +497,7 @@ pip install --no-cache-dir \
   uvicorn==0.29.0 \
   "celery[redis]==5.3.6" \
   "ultralytics>=8.3.0" \
-  opencv-python-headless==4.9.0.80 \
+  opencv-python-headless==4.10.0.84 \
   pydantic==2.7.1 \
   sqlalchemy==2.0.30 \
   boto3==1.34.0 \
@@ -511,5 +511,5 @@ pip install --no-cache-dir \
 
 ---
 
-*文档版本: v2.0*
-*最后更新: 2026-04-23*
+*文档版本: v2.1*
+*最后更新: 2026-04-25*

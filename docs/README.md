@@ -309,6 +309,14 @@ celery -A training_pipeline.celery_app worker --loglevel=info --concurrency=1
 ignoring corrupt image/label: non-normalized or out of bounds coordinates [1.014583]
 ```
 
+### Q6: 训练后的模型类别索引显示异常？
+
+训练时用户类别索引会加上 **80**（YOLO COCO 80类）再存储。解析时 `fromYolo` 会反向减去 80。如果导入第三方数据集类别数 < 80，解析会出现负数索引（已被代码修复，会回退到第一个类别）。
+
+### Q7: 导入数据集后部分图片加载失败？
+
+导入后的图片以服务器 URL 存储，本地拖入的图片保留原始 File 对象。导出上传时会从服务器重新下载图片重建 File 对象。如遇加载失败，检查服务器是否正常运行 `/api/uploads/` 路径可达。
+
 ### Q6: GPU 不可用？
 
 ```bash
@@ -336,5 +344,5 @@ dpkg -l | grep nvidia-container
 
 ---
 
-*文档版本: v2.0*
-*最后更新: 2026-04-23*
+*文档版本: v2.1*
+*最后更新: 2026-04-25*
