@@ -1,1 +1,10 @@
 node_modules
+.claude
+.playwright-mcp
+.vscode
+data/alert_images
+data/datasets
+data/annotations
+data/models/original
+runs
+logs
