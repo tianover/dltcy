@@ -55,8 +55,6 @@ cat > .env << EOF
 POSTGRES_PASSWORD=your_secure_password
 JWT_SECRET=your-secure-jwt-secret
 JWT_ENABLED=false
-MINIO_ROOT_USER=minioadmin
-MINIO_ROOT_PASSWORD=minioadmin
 EOF
 ```
 
@@ -84,7 +82,6 @@ docker compose ps
 | 检测 API | http://localhost:8001 | FastAPI + WebSocket |
 | PostgreSQL | localhost:5432 | 数据库 |
 | Redis | localhost:6379 | Celery broker |
-| MinIO Console | http://localhost:9001 | 对象存储控制台 |
 
 ### 2.5 关闭服务
 
@@ -116,8 +113,7 @@ docker save -o dltcy_images.tar \
   deploy-detection-api:latest \
   deploy-frontend:latest \
   redis:7-alpine \
-  postgres:16-alpine \
-  minio/minio:latest
+  postgres:16-alpine
 
 # 压缩导出（推荐）
 docker save -o dltcy_images.tar \
@@ -126,8 +122,7 @@ docker save -o dltcy_images.tar \
   deploy-detection-api:latest \
   deploy-frontend:latest \
   redis:7-alpine \
-  postgres:16-alpine \
-  minio/minio:latest | gzip > dltcy_images.tar.gz
+  postgres:16-alpine | gzip > dltcy_images.tar.gz
 ```
 
 #### 导入镜像
@@ -162,7 +157,7 @@ npm install
 ```bash
 # Docker 启动数据库服务
 cd deploy
-docker compose up -d postgres redis minio
+docker compose up -d postgres redis
 ```
 
 ### 3.3 启动后端
@@ -219,10 +214,6 @@ pkill -f watchdog.sh
 | `REDIS_URL` | `redis://localhost:6379/0` | Celery broker |
 | `DATA_ROOT` | `./data` | 数据存储根目录 |
 | `DATABASE_URL` | `sqlite:///./data/teatheft.db` | 开发用 SQLite；生产用 PostgreSQL |
-| `MINIO_ENDPOINT` | `http://localhost:9000` | MinIO 地址 |
-| `MINIO_ACCESS_KEY` | `minioadmin` | MinIO 用户 |
-| `MINIO_SECRET_KEY` | `minioadmin` | MinIO 密码 |
-| `MINIO_BUCKET` | `models` | MinIO bucket |
 | `JWT_SECRET` | `your-secret-key-change-in-production` | JWT 密钥 |
 | `JWT_ENABLED` | `false` | 是否启用 JWT 认证 |
 
@@ -404,9 +395,6 @@ docker compose exec postgres pg_dump -U teatheft teatheft > backup_$(date +%Y%m%
 
 # 模型文件和数据备份
 tar -czvf dltcy_data_$(date +%Y%m%d).tar.gz data/
-
-# MinIO bucket 备份
-mc mirror minio/models minio_backups/
 ```
 
 ### 7.2 更新

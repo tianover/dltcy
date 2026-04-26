@@ -102,7 +102,6 @@ class ModelRecord(Base):
     epochs = Column(Integer)
     status = Column(String)
     model_path = Column(String, nullable=True)
-    minio_url = Column(String, nullable=True)
     metrics_json = Column(String, nullable=True)
     created_at = Column(Float)
     finished_at = Column(Float, nullable=True)
