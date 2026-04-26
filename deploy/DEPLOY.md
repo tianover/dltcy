@@ -32,7 +32,7 @@
 
 ### 1.3 网络要求
 
-- 开放端口: 3000, 8000, 8001, 5432, 6379, 9000, 9001
+- 开放端口: 3000, 8000, 8001, 5432, 6379
 - 摄像头网络可达
 
 ---
@@ -146,7 +146,7 @@ apt update
 apt install -y python3.11 python3-pip git ffmpeg
 
 # Python 依赖
-pip install -r requirements.txt
+pip install -r requirements.txt -i https://pypi.tuna.tsinghua.edu.cn/simple
 
 # Node 依赖
 npm install
@@ -234,6 +234,33 @@ nvidia-smi
 # 验证 Docker GPU 支持
 docker run --rm --gpus all nvidia/cuda:12.0-base nvidia-smi
 ```
+
+### 4.3 Docker Compose GPU 配置
+
+后端镜像支持 GPU/CPU 自适应运行。有 GPU 的机器部署时，在 `docker-compose.yml` 的 detection-api 服务中添加：
+
+```yaml
+detection-api:
+  # ... 其他配置 ...
+  deploy:
+    resources:
+      reservations:
+        devices:
+          - driver: nvidia
+            count: all
+            capabilities: [gpu]
+```
+
+无 GPU 的机器会自动回退到 CPU 运行，无需修改配置。
+
+### 4.4 验证 GPU 使用
+
+```bash
+# 检查检测 API GPU 状态
+curl http://localhost:8001/health | jq .gpu
+```
+
+GPU 可用时返回 `{"available": true, ...}`，否则 `{"available": false, ...}`。
 
 ---
 
@@ -499,5 +526,5 @@ pip install --no-cache-dir \
 
 ---
 
-*文档版本: v2.1*
-*最后更新: 2026-04-25*
+*文档版本: v2.2*
+*最后更新: 2026-04-26*
