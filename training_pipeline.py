@@ -71,40 +71,6 @@ REDIS_URL = os.getenv("REDIS_URL", "redis://localhost:6379/0")
 # 检测类别定义
 LABELS = ["object"]
 
-# ==================== MinIO配置 ====================
-
-MINIO_ENDPOINT = os.getenv("MINIO_ENDPOINT", "http://localhost:9000")
-MINIO_ACCESS_KEY = os.getenv("MINIO_ACCESS_KEY", "minioadmin")
-MINIO_SECRET_KEY = os.getenv("MINIO_SECRET_KEY", "minioadmin")
-MINIO_BUCKET = os.getenv("MINIO_BUCKET", "models")
-
-
-def get_minio_client():
-    """获取MinIO客户端"""
-    return boto3.client(
-        "s3",
-        endpoint_url=MINIO_ENDPOINT,
-        aws_access_key_id=MINIO_ACCESS_KEY,
-        aws_secret_access_key=MINIO_SECRET_KEY,
-        config=Config(signature_version="s3v4"),
-    )
-
-
-def upload_model_to_minio(model_path: str, run_id: str):
-    """上传模型到MinIO"""
-    client = get_minio_client()
-    try:
-        client.head_bucket(Bucket=MINIO_BUCKET)
-    except:
-        client.create_bucket(Bucket=MINIO_BUCKET)
-
-    client.upload_file(
-        model_path, MINIO_BUCKET, f"{run_id}/best.pt",
-        ExtraArgs={"ContentType": "application/octet-stream"}
-    )
-    return f"{MINIO_ENDPOINT}/{MINIO_BUCKET}/{run_id}/best.pt"
-
-
 # ==================== PostgreSQL配置 ====================
 
 DATABASE_URL = os.getenv(
@@ -1726,13 +1692,6 @@ def train_model(
             except:
                 pass
 
-        # 上传模型到MinIO
-        try:
-            minio_url = upload_model_to_minio(model_path, run_id)
-            final_metrics["minio_url"] = minio_url
-        except Exception as e:
-            print(f"上传MinIO失败: {e}")
-
         # 保存训练记录到PostgreSQL
         try:
             db = SessionLocal()
@@ -1744,7 +1703,6 @@ def train_model(
                 epochs=epochs,
                 status="SUCCESS",
                 model_path=model_path,
-                minio_url=final_metrics.get("minio_url"),
                 metrics_json=json.dumps(final_metrics),
                 created_at=time.time(),
                 finished_at=time.time(),

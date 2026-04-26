@@ -10,7 +10,6 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 - **检测后端** (`live_detection.py`) — FastAPI + WebSocket 用于实时视频流推理
 - **前端** (`src/`) — React 18 + Vite 5，单页应用含5个Tab
 - **数据库** — PostgreSQL (`docker-compose`) / SQLite（开发环境 `./data/teatheft.db`）
-- **对象存储** — MinIO (可选) 用于模型文件存储
 
 ## 常用命令
 
@@ -106,7 +105,6 @@ YOLO 文本格式: `类别索引 x_center y_center width height` (归一化坐�
 |------|------|------|
 | `postgres` | 5432 | PostgreSQL 数据库 |
 | `redis` | 6379 | Celery broker |
-| `minio` | 9000, 9001 | S3 对象存储 |
 | `training-api` | 8000 | 训练后端 FastAPI |
 | `celery-worker` | - | Celery 异步训练 |
 | `detection-api` | 8001 | 检测后端 FastAPI |
@@ -121,7 +119,7 @@ YOLO 文本格式: `类别索引 x_center y_center width height` (归一化坐�
 | `deploy/nginx.conf` | 前端 nginx 配置：React Router + /api/ 和 /detection/ 反向代理 + WebSocket |
 | `deploy/docker-compose.yml` | 所有服务编排，GPU 支持已配置 |
 | `live_detection.py` | 检测后端：WebSocket 流处理、OpenCV 帧读取、YOLO 推理 |
-| `training_pipeline.py` | 训练后端：数据集管理、Celery 任务、MinIO 上传 |
+| `training_pipeline.py` | 训练后端：数据集管理、Celery 任务、模型管理 |
 | `scripts/watchdog.sh` | 服务看门狗脚本，自动监控并重启后端服务 |
 | `scripts/coco2yolo.py` | COCO 格式数据集转换为 YOLO 格式 |
 
@@ -163,3 +161,12 @@ starlette.formparsers.MultiPartParser.__init__ = _patched_MultiPartParser_init
 `live_detection.py` 中的全局变量通过 `threading.Lock()` 保护：
 - `labels_lock` — 保护 `LABELS` 的并发读写
 - `alerts_lock` — 保护 `alerts[]` 列表的并发修改
+
+### nginx 反向代理配置
+`deploy/nginx.conf` 包含关键代理规则：
+- `/api/*` → `training-api:8000`（训练 API）
+- `/annotations/images/*` → `training-api:8000`（标注图片访问）
+- `/detection/*` → `detection-api:8001`（检测 API）
+- `/ws/*` → `detection-api:8001/ws/*`（WebSocket，支持长连接）
+
+前端直接访问 `/annotations/images/{id}.jpg` 时会通过 nginx 代理到后端，确保图片能正常加载。`client_max_body_size` 已设置为 1024m 以支持大文件上传。

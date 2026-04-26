@@ -640,6 +640,12 @@ function AnnotationCanvas({ file, activeLabel, labels, onUpdateAnnotations }) {
     const canvas = canvasRef.current
     const media = mediaRef.current
     if (!canvas || !media) return
+    // 确保媒体已完全加载，避免 drawImage 在 broken 状态下调用
+    if (file.type === 'video') {
+      if (media.readyState < 3) return
+    } else {
+      if (!media.complete || !media.naturalWidth) return
+    }
     const ctx = canvas.getContext('2d')
     ctx.clearRect(0, 0, canvas.width, canvas.height)
     ctx.drawImage(media, 0, 0, canvas.width, canvas.height)
