@@ -37,24 +37,24 @@ function fromYolo(yoloLine, imgW, imgH, labels) {
   const parts = yoloLine.trim().split(/\s+/)
   if (parts.length < 5) return null
   const [classIdxStr, xc, yc, w, h] = parts
-  const classIdx = parseInt(classIdxStr)
-  // 反向偏移：后端将用户类别索引 +80
-  const labelIdx = classIdx - 80
-  // 验证索引范围，避免负数或越界访问
-  let labelId
-  if (labelIdx >= 0 && labelIdx < labels.length) {
-    labelId = labels[labelIdx].id
-  } else {
-    // 索引越界时使用第一个类别或默认值
-    labelId = labels[0]?.id || 'object'
-  }
+  const classIdx = Number.parseInt(classIdxStr, 10)
+  const labelIdx = classIdx < labels.length
+    ? classIdx
+    : classIdx >= 80
+      ? classIdx - 80
+      : -1
+  if (!Number.isInteger(classIdx) || labelIdx < 0 || labelIdx >= labels.length) return null
+
+  const [centerX, centerY, width, height] = [xc, yc, w, h].map(Number)
+  if (![centerX, centerY, width, height].every(Number.isFinite)) return null
+
   return {
     id: uuid(),
-    label: labelId,
-    x: (parseFloat(xc) - parseFloat(w) / 2) * imgW,
-    y: (parseFloat(yc) - parseFloat(h) / 2) * imgH,
-    w: parseFloat(w) * imgW,
-    h: parseFloat(h) * imgH,
+    label: labels[labelIdx].id,
+    x: (centerX - width / 2) * imgW,
+    y: (centerY - height / 2) * imgH,
+    w: width * imgW,
+    h: height * imgH,
   }
 }
 
@@ -131,27 +131,68 @@ async function clearServerStorage() {
   }
 }
 
-function exportYolo(files, labels) {
+// 从标注文件对象解析出图片 File（优先原始文件，其次 base64 / blob URL / 服务器 URL）
+async function resolveImageFile(f) {
+  const orig = f._originalFile
+  // 注意：经过 JSON 序列化/反序列化后 _originalFile 会变成 {}（空对象），需用 instanceof 判断
+  if (orig instanceof File || orig instanceof Blob) return orig
+  if (f.imageData && typeof f.imageData === 'string' && f.imageData.startsWith('data:')) {
+    return base64ToFile(f.imageData, f.name)
+  }
+  if (f.url) {
+    const resp = await fetch(f.url)
+    if (!resp.ok) throw new Error(`HTTP ${resp.status}`)
+    const blob = await resp.blob()
+    if (blob.size === 0) throw new Error('Empty image')
+    const contentType = resp.headers.get('Content-Type') || blob.type || 'image/jpeg'
+    return new File([blob], f.name, { type: contentType })
+  }
+  throw new Error('无图片数据')
+}
+
+// 导出 YOLO 标准格式：images/train/* + labels/train/*.txt
+async function exportYolo(files, labels) {
   const zip = new JSZip()
   const hasAnnotation = files.filter(f => f.annotations.length > 0)
 
-  hasAnnotation.forEach((f) => {
+  if (hasAnnotation.length === 0) return
+
+  const imagesFolder = zip.folder('images/train')
+  const labelsFolder = zip.folder('labels/train')
+  let failedImages = 0
+
+  for (const f of hasAnnotation) {
+    // 标注文本（labels/train/<name>.txt）
     const lines = f.annotations.map((a) =>
       toYolo(a, f.naturalW || 640, f.naturalH || 480, labels)
     ).join('\n')
     const labelName = f.name.replace(/\.[^.]+$/, '.txt')
-    zip.file(labelName, lines)
-  })
+    labelsFolder.file(labelName, lines)
 
-  if (hasAnnotation.length > 0) {
-    zip.generateAsync({ type: 'blob' }).then((content) => {
-      const blobUrl = URL.createObjectURL(content)
-      const a = document.createElement('a')
-      a.href = blobUrl
-      a.download = `tea_annotations_${Date.now()}.zip`
-      a.click()
-      URL.revokeObjectURL(blobUrl)
-    })
+    // 图片（images/train/<name>）
+    try {
+      const imgFile = await resolveImageFile(f)
+      imagesFolder.file(f.name, imgFile)
+    } catch (e) {
+      failedImages++
+      console.warn(`导出图片失败: ${f.name} - ${e.message}`)
+    }
+  }
+
+  if (failedImages > 0) {
+    console.warn(`共 ${failedImages} 张图片导出失败，已跳过（标注文本仍导出）`)
+  }
+
+  try {
+    const content = await zip.generateAsync({ type: 'blob' })
+    const blobUrl = URL.createObjectURL(content)
+    const a = document.createElement('a')
+    a.href = blobUrl
+    a.download = `tea_annotations_${Date.now()}.zip`
+    a.click()
+    URL.revokeObjectURL(blobUrl)
+  } catch (e) {
+    console.error('导出失败:', e)
   }
 }
 
@@ -722,8 +763,8 @@ function AnnotationCanvas({ file, activeLabel, labels, onUpdateAnnotations }) {
     const rawH = Math.abs(canvasY - drawing.y0)
     if (rawW > 8 && rawH > 8) {
       // 将 canvas 像素坐标转换为原图坐标（与 fromYolo 导入的标注坐标系统一）
-      const canvasW = canvas.width
-      const canvasH = canvas.height
+      const canvasW = canvasRef.current.width
+      const canvasH = canvasRef.current.height
       const imgW = file.naturalW || canvasW
       const imgH = file.naturalH || canvasH
       const scaleX = canvasW / imgW

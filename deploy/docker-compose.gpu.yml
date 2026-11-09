@@ -1,0 +1,33 @@
+# Docker Compose Override - GPU 加速配置
+# 使用方式: docker compose -f docker-compose.yml -f docker-compose.gpu.yml up -d
+
+services:
+  # 训练后端 GPU 配置
+  training-api:
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: 1
+              capabilities: [gpu]
+
+  # Celery Worker GPU 配置
+  celery-worker:
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: 1
+              capabilities: [gpu]
+
+  # 检测后端 GPU 配置
+  detection-api:
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: 1
+              capabilities: [gpu]

@@ -89,16 +89,17 @@ export default function AlertHistory() {
       .catch(() => {})
   }, [])
 
-  // 加载类别配置
+  // 加载类别配置（检测类别 + 训练自定义类别 id -> 名称）
   useEffect(() => {
-    fetch(`${API_BASE}/categories`)
-      .then(res => res.json())
-      .then(data => {
-        if (data.labels) {
-          setLabelNames(buildLabelNames(data.labels))
-        }
-      })
-      .catch(() => {})
+    Promise.all([
+      fetch(`${API_BASE}/categories`).then(res => res.json()).catch(() => ({})),
+      fetch('/api/categories').then(res => res.json()).catch(() => []),
+    ]).then(([detData, trainData]) => {
+      const names = buildLabelNames(detData.labels)
+      const list = Array.isArray(trainData) ? trainData : []
+      list.forEach(c => { if (c.id && c.name) names[c.id] = c.name })
+      setLabelNames(names)
+    }).catch(() => {})
   }, [])
 
   const fetchAlerts = useCallback(async (pageOffset = 0) => {

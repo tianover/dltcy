@@ -50,7 +50,7 @@ docker compose down                     # 停止服务
 - **检测 API (8001)**: 摄像头管理、报警历史、离线视频/图片分析；`/ws/{camera_id}` WebSocket 推送 base64 编码检测帧
 - **训练 API (8000)**: 数据集上传与管理、Celery 异步训练任务、模型下载；**依赖 Redis** 进行 Celery broker
 
-### 数据库表 (SQLite: `data/teatheft.db`)
+### 数据库表 (`DATABASE_URL`；开发环境默认 SQLite `data/teatheft.db`)
 
 | 表名 | 用途 |
 |------|------|
@@ -87,15 +87,16 @@ YOLO 文本格式: `类别索引 x_center y_center width height` (归一化坐�
 数据集导入使用 `JSZip` 库解压 ZIP 文件，支持 YOLO 标准结构：`images/train/*.jpg` + `labels/train/*.txt`
 
 ### YOLO 类别索引偏移
-用户定义的类别索引在训练时会加上 **80**（YOLO COCO 80类），存储到 `labels/train/*.txt` 时使用 `80 + user_category_index`。`fromYolo` 解析时会反向减去 80。如果导入的数据集类别数 < 80，会出现负数索引 — 需要验证边界。
+用户定义的类别索引在训练时会加上 **80**（YOLO COCO 80类），存储到 `labels/train/*.txt` 时使用 `80 + user_category_index`。标注界面可读取标准 0-based 索引和历史 80-based 偏移；越界类别会被忽略，后端也会拒绝无效类别索引。
 
 ### 文件上传/导入注意事项
 导入数据集后，图片以服务器 URL（如 `/api/uploads/xxx.jpg`）存储，原图 File 对象丢失。**导出上传时**需要从服务器重新下载图片重建 File 对象（见 `AnnotationPlatform.jsx` 中 blob URL 处理逻辑）。本地拖入的图片保留原始 File 对象，不经过此路径。
 
 ## 认证机制 (`auth_middleware.py`)
-- JWT 认证可通过 `JWT_ENABLED=true/false` 环境变量开启/关闭（默认关闭）
-- `JWT_SECRET` 环境变量设置密钥（默认: `your-secret-key-change-in-production`）
-- 认证禁用时，所有请求视为匿名用户
+- 本地默认关闭 JWT；Docker Compose 默认启用单管理员登录
+- 启用时必须提供至少 32 字符的 `JWT_SECRET`、`JWT_USERNAME` 和至少 12 字符的 `JWT_PASSWORD`
+- 登录通过 HttpOnly、SameSite Strict Cookie 认证训练/检测 API 和 WebSocket；HTTPS 部署应设置 `JWT_COOKIE_SECURE=true`
+- 训练和检测服务使用同一个 `DATABASE_URL`，Docker 默认共用 PostgreSQL
 
 ## Docker 部署
 

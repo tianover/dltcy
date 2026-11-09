@@ -1,118 +1,157 @@
-# docker-compose.yml — Tea Theft Detection System
-# Start everything: docker compose up -d
+# 通用视频目标检测系统 - Docker Compose 配置
+# 支持 GPU 加速和国内镜像源
 
 services:
-
-  # ─── Infrastructure ────────────────────────────────────────────────────────
-
+  # PostgreSQL 数据库
   postgres:
-    image: postgres:16-alpine
-    environment:
-      POSTGRES_DB: teatheft
-      POSTGRES_USER: teatheft
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-changeme}
-    volumes:
-      - pg_data:/var/lib/postgresql/data
-    ports: ["5432:5432"]
+    image: postgres:15-alpine
+    container_name: video-detection-postgres
     restart: unless-stopped
+    environment:
+      POSTGRES_DB: video_detection
+      POSTGRES_USER: videouser
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in deploy/.env}
+      # 中国时区
+      TZ: Asia/Shanghai
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    ports:
+      - "5432:5432"
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U teatheft"]
+      test: ["CMD-SHELL", "pg_isready -U videouser -d video_detection"]
       interval: 10s
       timeout: 5s
-      retries: 3
+      retries: 5
 
+  # Redis 消息队列
   redis:
     image: redis:7-alpine
-    ports: ["6379:6379"]
+    container_name: video-detection-redis
     restart: unless-stopped
+    command: redis-server --appendonly yes
+    volumes:
+      - redis_data:/data
+    ports:
+      - "6379:6379"
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]
       interval: 10s
       timeout: 5s
-      retries: 3
+      retries: 5
 
+  # 训练后端 API
   training-api:
     build:
       context: ..
       dockerfile: deploy/Dockerfile.backend
-    command: uvicorn training_pipeline:app --host 0.0.0.0 --port 8000
+    container_name: video-detection-training-api
     restart: unless-stopped
     environment:
+      # 数据库配置
+      DATABASE_URL: postgresql://videouser:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in deploy/.env}@postgres:5432/video_detection
+      # Redis配置
       REDIS_URL: redis://redis:6379/0
-      DATA_ROOT: /data
-      DATABASE_URL: postgresql://teatheft:${POSTGRES_PASSWORD:-changeme}@postgres:5432/teatheft
-      JWT_SECRET: ${JWT_SECRET:-your-secret-key-change-in-production}
-      JWT_ENABLED: ${JWT_ENABLED:-false}
+      # JWT配置
+      JWT_ENABLED: ${JWT_ENABLED:-true}
+      JWT_SECRET: ${JWT_SECRET:?Set JWT_SECRET in deploy/.env}
+      JWT_USERNAME: ${JWT_USERNAME:?Set JWT_USERNAME in deploy/.env}
+      JWT_PASSWORD: ${JWT_PASSWORD:?Set JWT_PASSWORD in deploy/.env}
+      JWT_COOKIE_SECURE: ${JWT_COOKIE_SECURE:-false}
+      CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:3000,http://127.0.0.1:3000}
+      # 数据目录
+      DATA_ROOT: /app/data
     volumes:
-      - model_data:/data
-    ports: ["8000:8000"]
+      - ../data:/app/data
+      - ../logs:/app/logs
+    ports:
+      - "8000:8000"
     depends_on:
-      redis:
-        condition: service_healthy
       postgres:
+        condition: service_healthy
+      redis:
         condition: service_healthy
     healthcheck:
       test: ["CMD-SHELL", "curl -f http://localhost:8000/health || exit 1"]
-      interval: 15s
-      timeout: 5s
+      interval: 30s
+      timeout: 10s
       retries: 3
-      start_period: 30s
 
+  # Celery Worker（异步训练任务）
   celery-worker:
     build:
       context: ..
       dockerfile: deploy/Dockerfile.backend
-    command: celery -A training_pipeline.celery_app worker --loglevel=info --concurrency=1
+    container_name: video-detection-celery-worker
     restart: unless-stopped
+    command: celery -A training_pipeline.celery_app worker --loglevel=info --concurrency=2
     environment:
+      DATABASE_URL: postgresql://videouser:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in deploy/.env}@postgres:5432/video_detection
       REDIS_URL: redis://redis:6379/0
-      DATA_ROOT: /data
-      DATABASE_URL: postgresql://teatheft:${POSTGRES_PASSWORD:-changeme}@postgres:5432/teatheft
+      JWT_ENABLED: ${JWT_ENABLED:-true}
+      JWT_SECRET: ${JWT_SECRET:?Set JWT_SECRET in deploy/.env}
+      JWT_USERNAME: ${JWT_USERNAME:?Set JWT_USERNAME in deploy/.env}
+      JWT_PASSWORD: ${JWT_PASSWORD:?Set JWT_PASSWORD in deploy/.env}
+      JWT_COOKIE_SECURE: ${JWT_COOKIE_SECURE:-false}
+      DATA_ROOT: /app/data
     volumes:
-      - model_data:/data
-      - /dev/shm:/dev/shm
+      - ../data:/app/data
+      - ../logs:/app/logs
+    healthcheck:
+      disable: true
     depends_on:
+      postgres:
+        condition: service_healthy
       redis:
         condition: service_healthy
 
+  # 检测后端 API
   detection-api:
     build:
       context: ..
       dockerfile: deploy/Dockerfile.backend
-    command: uvicorn live_detection:app --host 0.0.0.0 --port 8001
+    container_name: video-detection-detection-api
     restart: unless-stopped
+    command: uvicorn live_detection:app --host 0.0.0.0 --port 8001
     environment:
+      DATABASE_URL: postgresql://videouser:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in deploy/.env}@postgres:5432/video_detection
       REDIS_URL: redis://redis:6379/0
-      DATA_ROOT: /data
-      JWT_SECRET: ${JWT_SECRET:-your-secret-key-change-in-production}
-      JWT_ENABLED: ${JWT_ENABLED:-false}
+      DATA_ROOT: /app/data
+      JWT_ENABLED: "${JWT_ENABLED:-true}"
+      JWT_SECRET: ${JWT_SECRET:?Set JWT_SECRET in deploy/.env}
+      JWT_USERNAME: ${JWT_USERNAME:?Set JWT_USERNAME in deploy/.env}
+      JWT_PASSWORD: ${JWT_PASSWORD:?Set JWT_PASSWORD in deploy/.env}
+      JWT_COOKIE_SECURE: "${JWT_COOKIE_SECURE:-false}"
+      CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:3000,http://127.0.0.1:3000}
     volumes:
-      - model_data:/data
-    ports: ["8001:8001"]
+      - ../data:/app/data
+      - ../logs:/app/logs
+    ports:
+      - "8001:8001"
     depends_on:
+      postgres:
+        condition: service_healthy
       redis:
         condition: service_healthy
     healthcheck:
       test: ["CMD-SHELL", "curl -f http://localhost:8001/health || exit 1"]
-      interval: 15s
-      timeout: 5s
+      interval: 30s
+      timeout: 10s
       retries: 3
-      start_period: 30s
 
-  # ─── Frontend ──────────────────────────────────────────────────────────────
-
+  # 前端 (nginx反向代理)
   frontend:
     build:
       context: ..
       dockerfile: deploy/Dockerfile.frontend
-    ports: ["3000:3000"]
+    container_name: video-detection-frontend
     restart: unless-stopped
+    ports:
+      - "3000:3000"
     depends_on:
-      training-api:
-        condition: service_healthy
-      detection-api:
-        condition: service_healthy
+      - training-api
+      - detection-api
 
 volumes:
-  pg_data:
-  model_data:
+  # 命名卷持久化数据
+  postgres_data:
+  redis_data:

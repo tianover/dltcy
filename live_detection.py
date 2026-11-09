@@ -23,18 +23,38 @@ import json            # JSON处理
 import time             # 时间处理
 import uuid             # 生成唯一ID
 import threading        # 线程锁
+import re
 from datetime import datetime  # 日期时间
 from pathlib import Path  # 路径处理
 from typing import Any, Dict, List, Optional  # 类型注解
 
 import cv2              # OpenCV图像处理
 import numpy as np       # 数值计算
-import sqlite3           # SQLite数据库
+import jwt
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect, HTTPException, Query, UploadFile, File, Body  # FastAPI
 from fastapi.middleware.cors import CORSMiddleware  # CORS中间件
 from fastapi.responses import Response, JSONResponse  # 响应对象
 from fastapi.staticfiles import StaticFiles  # 静态文件服务
 from pydantic import BaseModel  # 数据模型
+from sqlalchemy import (
+    Column,
+    Float,
+    Index,
+    Integer,
+    MetaData,
+    String,
+    Table,
+    Text,
+    create_engine,
+    text,
+)
+
+from auth_middleware import (
+    AUTH_COOKIE_NAME,
+    JWTAuthenticationMiddleware,
+    decode_token,
+    get_auth_config,
+)
 
 # ==================== 系统配置 ====================
 
@@ -93,12 +113,21 @@ app = FastAPI(
     version="1.0.0",
     description="实时视频流目标检测系统"
 )
+app.add_middleware(JWTAuthenticationMiddleware)
 
 # 添加CORS中间件，允许跨域请求
+_cors_origins = [
+    origin.strip()
+    for origin in os.getenv(
+        "CORS_ORIGINS",
+        "http://localhost:3000,http://127.0.0.1:3000",
+    ).split(",")
+    if origin.strip()
+]
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],           # 允许所有来源
-    allow_credentials=True,         # 允许携带凭证
+    allow_origins=_cors_origins,
+    allow_credentials=True,
     allow_methods=["*"],             # 允许所有HTTP方法
     allow_headers=["*"],           # 允许所有HTTP头
 )
@@ -112,44 +141,88 @@ app.mount("/data/alert_images", StaticFiles(directory=str(alert_images_dir)), na
 
 # ==================== 数据库连接和摄像头加载 ====================
 
-DB_PATH = Path("./data/teatheft.db")
+DATABASE_URL = os.getenv("DATABASE_URL", "sqlite:///./data/teatheft.db")
+engine = create_engine(DATABASE_URL, pool_pre_ping=True)
+db_metadata = MetaData()
+
+Table(
+    "cameras",
+    db_metadata,
+    Column("camera_id", String, primary_key=True),
+    Column("url", Text, nullable=False),
+    Column("model_path", Text, nullable=False, server_default="yolo11n.pt"),
+    Column("created_at", Integer),
+)
+Table(
+    "alerts",
+    db_metadata,
+    Column("id", String, primary_key=True),
+    Column("camera_id", String, nullable=False),
+    Column("label", String, nullable=False),
+    Column("confidence", Float, nullable=False),
+    Column("timestamp", Integer, nullable=False),
+    Column("bbox", Text),
+    Column("image_path", Text),
+)
+Index("idx_alerts_camera_id", db_metadata.tables["alerts"].c.camera_id)
+Index("idx_alerts_timestamp", db_metadata.tables["alerts"].c.timestamp)
+Index("idx_alerts_label", db_metadata.tables["alerts"].c.label)
+Table(
+    "categories",
+    db_metadata,
+    Column("id", String, primary_key=True),
+    Column("name", String),
+    Column("color", String),
+    Column("sort_order", Integer, default=0),
+    Column("created_at", Float),
+)
+db_metadata.create_all(bind=engine)
+
+
+class DatabaseCursor:
+    def __init__(self, connection):
+        self.connection = connection
+        self.result = None
+
+    def execute(self, query, params=()):
+        params = tuple(params)
+        parameter_names = iter(range(len(params)))
+        query = re.sub(r"\?", lambda _: f":p{next(parameter_names)}", query)
+        values = {f"p{i}": value for i, value in enumerate(params)}
+        self.result = self.connection.execute(text(query), values)
+        return self
+
+    def fetchone(self):
+        return self.result.fetchone()
+
+    def fetchall(self):
+        return self.result.fetchall()
+
+
+class DatabaseConnection:
+    def __init__(self):
+        self.connection = engine.connect()
+
+    def cursor(self):
+        return DatabaseCursor(self.connection)
+
+    def commit(self):
+        self.connection.commit()
+
+    def close(self):
+        self.connection.close()
+
+
+def connect_db():
+    return DatabaseConnection()
 
 def init_cameras_table():
     """初始化 cameras 表"""
-    conn = sqlite3.connect(str(DB_PATH))
-    cursor = conn.cursor()
-    cursor.execute("""
-        CREATE TABLE IF NOT EXISTS cameras (
-            camera_id TEXT PRIMARY KEY,
-            url TEXT NOT NULL,
-            model_path TEXT DEFAULT 'yolo11n.pt',
-            created_at INTEGER DEFAULT (strftime('%s', 'now'))
-        )
-    """)
-    conn.commit()
-    conn.close()
+    db_metadata.create_all(bind=engine, tables=[db_metadata.tables["cameras"]])
 
 def init_alerts_table():
     """初始化 alerts 表"""
-    conn = sqlite3.connect(str(DB_PATH))
-    cursor = conn.cursor()
-    cursor.execute("""
-        CREATE TABLE IF NOT EXISTS alerts (
-            id TEXT PRIMARY KEY,
-            camera_id TEXT NOT NULL,
-            label TEXT NOT NULL,
-            confidence REAL NOT NULL,
-            timestamp INTEGER NOT NULL,
-            bbox TEXT,
-            image_path TEXT
-        )
-    """)
-    # 创建索引以提高查询性能
-    cursor.execute("CREATE INDEX IF NOT EXISTS idx_alerts_camera_id ON alerts(camera_id)")
-    cursor.execute("CREATE INDEX IF NOT EXISTS idx_alerts_timestamp ON alerts(timestamp)")
-    cursor.execute("CREATE INDEX IF NOT EXISTS idx_alerts_label ON alerts(label)")
-    conn.commit()
-    conn.close()
+    db_metadata.create_all(bind=engine, tables=[db_metadata.tables["alerts"]])
 
 # ==================== 数据模型定义 ====================
 
@@ -174,7 +247,7 @@ class Alert(BaseModel):
 def load_cameras_from_db():
     """从数据库加载摄像头配置"""
     try:
-        conn = sqlite3.connect(str(DB_PATH))
+        conn = connect_db()
         cursor = conn.cursor()
         cursor.execute("SELECT camera_id, url, model_path FROM cameras")
         rows = cursor.fetchall()
@@ -189,10 +262,11 @@ def load_cameras_from_db():
 
 def save_camera_to_db(camera: Camera):
     """保存摄像头到数据库"""
-    conn = sqlite3.connect(str(DB_PATH))
+    conn = connect_db()
     cursor = conn.cursor()
     cursor.execute(
-        "INSERT OR REPLACE INTO cameras (camera_id, url, model_path) VALUES (?, ?, ?)",
+        """INSERT INTO cameras (camera_id, url, model_path) VALUES (?, ?, ?)
+           ON CONFLICT (camera_id) DO UPDATE SET url = excluded.url, model_path = excluded.model_path""",
         (camera.camera_id, camera.url, camera.model_path)
     )
     conn.commit()
@@ -200,7 +274,7 @@ def save_camera_to_db(camera: Camera):
 
 def delete_camera_from_db(camera_id: str):
     """从数据库删除摄像头"""
-    conn = sqlite3.connect(str(DB_PATH))
+    conn = connect_db()
     cursor = conn.cursor()
     cursor.execute("DELETE FROM cameras WHERE camera_id = ?", (camera_id,))
     conn.commit()
@@ -216,17 +290,8 @@ print(f"已加载 {len(cameras)} 个摄像头配置")
 def load_categories():
     """从数据库加载类别配置"""
     try:
-        if not DB_PATH.exists():
-            return DEFAULT_LABELS
-
-        conn = sqlite3.connect(str(DB_PATH))
+        conn = connect_db()
         cursor = conn.cursor()
-
-        # 检查 categories 表是否存在
-        cursor.execute("SELECT name FROM sqlite_master WHERE type='table' AND name='categories'")
-        if not cursor.fetchone():
-            conn.close()
-            return DEFAULT_LABELS
 
         # 读取类别
         cursor.execute("SELECT id FROM categories ORDER BY sort_order")
@@ -421,7 +486,7 @@ def add_alert(camera_id: str, label: str, confidence: float, bbox: List[float] =
 
     # 写入数据库
     try:
-        conn = sqlite3.connect(str(DB_PATH))
+        conn = connect_db()
         cursor = conn.cursor()
         cursor.execute(
             "INSERT INTO alerts (id, camera_id, label, confidence, timestamp, bbox, image_path) VALUES (?, ?, ?, ?, ?, ?, ?)",
@@ -464,8 +529,13 @@ def detect_objects(frame: np.ndarray, model_path: str = None) -> list:
 
     detections = []
 
-    # 判断是否是自定义模型（runs/detect/ 路径）
-    is_custom_model = model_path and model_path.startswith('runs/')
+    # 判断是否是自定义模型：类别数 > 80（80原始类 + 用户自定义类）
+    # 不能仅靠路径判断，训练模型可能保存在 data/models/ 或 runs/detect/ 下
+    try:
+        num_classes = len(main_model.names) if main_model.names else 0
+    except TypeError:
+        num_classes = len(list(main_model.names)) if main_model.names else 0
+    is_custom_model = num_classes > len(ORIGINAL_CLASSES)
 
     # 如果是自定义模型，且全量识别开启（MERGE_DEFAULT_LABELS=True），则同时使用原版模型检测原80类
     if is_custom_model and MERGE_DEFAULT_LABELS:
@@ -663,7 +733,7 @@ async def get_camera_events(
         raise HTTPException(status_code=404, detail="摄像头不存在")
 
     # 从数据库查询
-    conn = sqlite3.connect(str(DB_PATH))
+    conn = connect_db()
     cursor = conn.cursor()
 
     query = "SELECT * FROM alerts WHERE camera_id = ?"
@@ -736,7 +806,7 @@ async def get_alerts(
     Returns:
         报警记录列表、总数和偏移量
     """
-    conn = sqlite3.connect(str(DB_PATH))
+    conn = connect_db()
     cursor = conn.cursor()
 
     # 构建查询
@@ -807,7 +877,7 @@ async def get_alerts_stats():
         - by_label: 按类别统计
         - by_camera: 按摄像头统计
     """
-    conn = sqlite3.connect(str(DB_PATH))
+    conn = connect_db()
     cursor = conn.cursor()
 
     # 获取总数
@@ -842,7 +912,7 @@ async def get_alerts_stats():
 async def clear_alerts():
     """清空所有报警历史记录"""
     # 从数据库删除
-    conn = sqlite3.connect(str(DB_PATH))
+    conn = connect_db()
     cursor = conn.cursor()
 
     # 获取所有图片路径
@@ -882,7 +952,7 @@ async def export_alerts(
     Returns:
         导出文件
     """
-    conn = sqlite3.connect(str(DB_PATH))
+    conn = connect_db()
     cursor = conn.cursor()
 
     query = "SELECT * FROM alerts WHERE 1=1"
@@ -952,6 +1022,18 @@ async def websocket_endpoint(ws: WebSocket, camera_id: str):
         ws: WebSocket连接对象
         camera_id: 摄像头ID
     """
+    config = get_auth_config()
+    if config["enabled"]:
+        token = ws.cookies.get(AUTH_COOKIE_NAME)
+        if not token:
+            await ws.close(code=4401)
+            return
+        try:
+            decode_token(token)
+        except jwt.InvalidTokenError:
+            await ws.close(code=4401)
+            return
+
     # 接受连接
     await ws.accept()
 

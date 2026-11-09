@@ -30,20 +30,28 @@ def _patched_MultiPartParser_init(self, *args, max_files: int | float = 5000, **
     _orig_MultiPartParser_init(self, *args, max_files=max_files, **kwargs)
 starlette.formparsers.MultiPartParser.__init__ = _patched_MultiPartParser_init
 
-from fastapi import FastAPI, UploadFile, File, HTTPException, BackgroundTasks, Form, Depends  # FastAPI
+from fastapi import FastAPI, UploadFile, File, HTTPException, BackgroundTasks, Form, Depends, Request  # FastAPI
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse  # 文件响应
+from fastapi.responses import FileResponse, JSONResponse  # 文件响应
 from pydantic import BaseModel            # 数据模型
 from celery import Celery                  # Celery任务队列
 from celery.result import AsyncResult     # 异步结果
 
 # 新增导入
 import boto3
+import jwt
 from botocore.client import Config
 from sqlalchemy import create_engine, Column, String, Integer, Float
 from sqlalchemy.ext.declarative import declarative_base
 from sqlalchemy.orm import sessionmaker
-from auth_middleware import get_current_user
+from auth_middleware import (
+    AUTH_COOKIE_NAME,
+    JWTAuthenticationMiddleware,
+    create_token,
+    decode_token,
+    get_auth_config,
+    verify_credentials,
+)
 
 # ==================== 系统配置 ====================
 
@@ -136,6 +144,29 @@ class TrainingTaskRecord(Base):
     updated_at = Column(Float)
 
 
+def update_training_task_record(task_id: str, **fields):
+    db = SessionLocal()
+    try:
+        task_record = (
+            db.query(TrainingTaskRecord)
+            .filter(TrainingTaskRecord.task_id == task_id)
+            .first()
+        )
+        if not task_record:
+            raise RuntimeError(f"Training task record not found: {task_id}")
+        for field, value in fields.items():
+            setattr(task_record, field, value)
+        task_record.updated_at = time.time()
+        db.commit()
+    finally:
+        db.close()
+
+
+class LoginRequest(BaseModel):
+    username: str
+    password: str
+
+
 # 创建表
 Base.metadata.create_all(bind=engine)
 
@@ -195,10 +226,18 @@ app = FastAPI(
     version="1.0.0",
     description="YOLOv8模型微调训练服务"
 )
+app.add_middleware(JWTAuthenticationMiddleware)
 
 # CORS middleware
 # Allow origins from environment variable (comma-separated) or fallback to defaults
-_cors_origins = os.getenv("CORS_ORIGINS", "http://localhost:3000,http://127.0.0.1:3000").split(",")
+_cors_origins = [
+    origin.strip()
+    for origin in os.getenv(
+        "CORS_ORIGINS",
+        "http://localhost:3000,http://127.0.0.1:3000",
+    ).split(",")
+    if origin.strip()
+]
 app.add_middleware(
     CORSMiddleware,
     allow_origins=_cors_origins,
@@ -206,6 +245,57 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+
+@app.get("/auth/session")
+def auth_session(request: Request):
+    config = get_auth_config()
+    token = request.cookies.get(AUTH_COOKIE_NAME)
+    if not config["enabled"]:
+        return {"authenticated": True}
+    if not token:
+        return {"authenticated": False}
+    try:
+        decode_token(token)
+        return {"authenticated": True}
+    except jwt.InvalidTokenError:
+        return {"authenticated": False}
+
+
+@app.post("/auth/login")
+def auth_login(credentials: LoginRequest):
+    config = get_auth_config()
+    if not config["enabled"]:
+        return {"authenticated": True}
+    if not verify_credentials(credentials.username, credentials.password):
+        raise HTTPException(status_code=401, detail="用户名或密码错误")
+
+    token = create_token({"sub": credentials.username})
+    response = JSONResponse({"authenticated": True})
+    response.set_cookie(
+        key=AUTH_COOKIE_NAME,
+        value=token,
+        max_age=24 * 60 * 60,
+        httponly=True,
+        secure=config["cookie_secure"],
+        samesite="strict",
+        path="/",
+    )
+    return response
+
+
+@app.post("/auth/logout")
+def auth_logout():
+    config = get_auth_config()
+    response = JSONResponse({"authenticated": False})
+    response.delete_cookie(
+        key=AUTH_COOKIE_NAME,
+        path="/",
+        secure=config["cookie_secure"],
+        httponly=True,
+        samesite="strict",
+    )
+    return response
 
 
 @app.get("/health")
@@ -363,8 +453,9 @@ async def upload_dataset(
     if is_first_batch:
         # 生成YAML配置文件（包含80原始类 + 用户类）
         _write_yaml(ds_path, dataset_id)
-        # 转换标注文件的类别索引（0,1,2 -> 80,81,82）
-        _convert_label_indices(ds_path)
+    # 允许批量追加时转换新标签；已偏移的类别索引不会重复偏移。
+    _convert_label_indices(ds_path)
+    if is_first_batch:
         # 创建验证集（从训练集划分10%）
         _split_validation(ds_path)
 
@@ -804,32 +895,51 @@ def _convert_label_indices(ds_path: Path):
     Args:
         ds_path: 数据集路径
     """
+    labels = get_labels()
     label_dirs = [
         ds_path / "labels" / "train",
         ds_path / "labels" / "val",
     ]
 
+    converted_files = {}
     for lbl_dir in label_dirs:
         if not lbl_dir.exists():
             continue
         for lbl_file in lbl_dir.glob("*.txt"):
-            try:
-                lines = lbl_file.read_text().strip().split('\n')
-                converted_lines = []
-                for line in lines:
-                    if not line.strip():
-                        continue
-                    parts = line.split()
-                    if len(parts) >= 5:
-                        # 第一个数字是类别索引，加上80
-                        class_idx = int(parts[0]) + NUM_ORIGINAL_CLASSES
-                        parts[0] = str(class_idx)
-                        converted_lines.append(' '.join(parts))
-                    else:
-                        converted_lines.append(line)
-                lbl_file.write_text('\n'.join(converted_lines) + '\n')
-            except Exception as e:
-                print(f"转换标注文件失败 {lbl_file}: {e}")
+            lines = lbl_file.read_text().splitlines()
+            converted_lines = []
+            for line_number, line in enumerate(lines, start=1):
+                if not line.strip():
+                    continue
+                parts = line.split()
+                if len(parts) < 5:
+                    raise HTTPException(
+                        status_code=400,
+                        detail=f"标注格式无效: {lbl_file.name}:{line_number}",
+                    )
+                try:
+                    class_idx = int(parts[0])
+                except ValueError as exc:
+                    raise HTTPException(
+                        status_code=400,
+                        detail=f"类别索引无效: {lbl_file.name}:{line_number}",
+                    ) from exc
+
+                if 0 <= class_idx < len(labels):
+                    class_idx += NUM_ORIGINAL_CLASSES
+                elif NUM_ORIGINAL_CLASSES <= class_idx < NUM_ORIGINAL_CLASSES + len(labels):
+                    pass
+                else:
+                    raise HTTPException(
+                        status_code=400,
+                        detail=f"类别索引超出范围: {lbl_file.name}:{line_number}",
+                    )
+                parts[0] = str(class_idx)
+                converted_lines.append(" ".join(parts))
+            converted_files[lbl_file] = "\n".join(converted_lines) + ("\n" if converted_lines else "")
+
+    for lbl_file, contents in converted_files.items():
+        lbl_file.write_text(contents)
 
 
 def _find_detection_head(model_obj):
@@ -970,19 +1080,7 @@ def start_training(req: TrainRequest):
     if not ds_path.exists():
         raise HTTPException(status_code=404, detail="数据集不存在")
 
-    # 提交Celery任务
-    task = train_model.apply_async(
-        kwargs={
-            "dataset_id": req.dataset_id,
-            "model_size": req.model_size,
-            "epochs": req.epochs,
-            "imgsz": req.imgsz,
-            "batch": req.batch,
-            "patience": req.patience,
-        }
-    )
-
-    # 保存训练任务记录
+    task_id = str(uuid.uuid4())
     db = SessionLocal()
     try:
         # 获取数据集名称（从meta.json读取）
@@ -994,7 +1092,7 @@ def start_training(req: TrainRequest):
             dataset_name = req.dataset_id
 
         task_record = TrainingTaskRecord(
-            task_id=task.id,
+            task_id=task_id,
             dataset_id=req.dataset_id,
             dataset_name=dataset_name,
             model_size=req.model_size,
@@ -1010,7 +1108,27 @@ def start_training(req: TrainRequest):
     finally:
         db.close()
 
-    return TrainStatus(task_id=task.id, status="PENDING")
+    try:
+        train_model.apply_async(
+            task_id=task_id,
+            kwargs={
+                "dataset_id": req.dataset_id,
+                "model_size": req.model_size,
+                "epochs": req.epochs,
+                "imgsz": req.imgsz,
+                "batch": req.batch,
+                "patience": req.patience,
+            },
+        )
+    except Exception as exc:
+        update_training_task_record(
+            task_id,
+            status="FAILURE",
+            error=f"无法提交训练任务: {exc}",
+        )
+        raise HTTPException(status_code=503, detail="训练任务提交失败") from exc
+
+    return TrainStatus(task_id=task_id, status="PENDING")
 
 
 @app.get("/train", response_model=List[TrainStatus])
@@ -1027,15 +1145,24 @@ def list_training_tasks():
         result = []
         for task in tasks:
             # 同步查询Celery状态
+            stored_status = task.status
             try:
                 celery_result = AsyncResult(task.task_id, app=celery_app)
                 celery_state = celery_result.state
-            except:
-                celery_state = task.status
+            except Exception as exc:
+                print(f"查询Celery任务状态失败 ({task.task_id}): {exc}")
+                celery_state = stored_status
 
-            # 更新任务状态
-            task.status = celery_state
-            task.updated_at = time.time()
+            # Redis result expiry or a stale backend state must not overwrite a stored terminal status.
+            if stored_status in ("SUCCESS", "FAILURE", "REVOKED") and celery_state not in (
+                "SUCCESS",
+                "FAILURE",
+                "REVOKED",
+            ):
+                celery_state = stored_status
+            if task.status != celery_state:
+                task.status = celery_state
+                task.updated_at = time.time()
 
             # 如果是 PROGRESS 状态，从 Celery result 中获取详细信息
             if celery_state == "PROGRESS":
@@ -1399,8 +1526,6 @@ def train_model(
         patience: 早停耐心值
     """
     import threading
-    import torch
-    from ultralytics import YOLO
     import time
 
     # 训练进度状态
@@ -1446,6 +1571,10 @@ def train_model(
             print(f"[PROGRESS] store_result FAILED: {type(e).__name__}: {e}")
 
     try:
+        update_training_task_record(_task_id, status="STARTED")
+        import torch
+        from ultralytics import YOLO
+
         # 保存原始torch.load
         _original_torch_load = torch.load
         # 禁用weights_only以加载模型
@@ -1717,6 +1846,16 @@ def train_model(
         stop_polling.set()
         state.running = False
         update_progress(100, epochs, epochs)
+        update_training_task_record(
+            _task_id,
+            status="SUCCESS",
+            progress=100,
+            current_epoch=epochs,
+            total_epochs=epochs,
+            metrics_json=json.dumps(final_metrics),
+            model_path=model_path,
+            error=None,
+        )
 
         return {
             "metrics": final_metrics,
@@ -1756,5 +1895,12 @@ def train_model(
         finally:
             db.close()
 
-        # 返回错误而不是抛出异常，避免Celery的失败处理
-        return {"error": str(exc), "status": "FAILED"}
+        try:
+            update_training_task_record(
+                _task_id,
+                status="FAILURE",
+                error=str(exc),
+            )
+        except Exception as db_err:
+            print(f"更新训练任务失败状态失败: {db_err}")
+        raise

@@ -3,9 +3,17 @@
  * 上传视频或图片文件进行离线分析
  */
 
-import { useState, useRef } from 'react'
+import { useState, useRef, useEffect } from 'react'
 
 const API_BASE = '/detection'
+
+// 从模型路径提取可读名称（训练模型路径形如 .../models/<run_id>/weights/best.pt）
+function modelDisplayName(path) {
+  if (!path) return '模型'
+  const parts = path.split('/').filter(Boolean)
+  if (parts.length >= 3) return parts[parts.length - 3]
+  return parts[parts.length - 1].replace('.pt', '')
+}
 
 const DEFAULT_LABEL_COLORS = {
   object: '#00f5ff',
@@ -40,6 +48,33 @@ async function loadCategories() {
 }
 
 loadCategories()
+
+// 训练类别 id -> 显示名称映射（用于把模型输出的类别ID翻译成可读名称）
+let CATEGORY_NAMES = {}
+
+async function loadTrainingCategories() {
+  try {
+    const res = await fetch('/api/categories')
+    if (res.ok) {
+      const data = await res.json()
+      const map = {}
+      const list = Array.isArray(data) ? data : []
+      list.forEach((c) => {
+        if (c.id && c.name) map[c.id] = c.name
+      })
+      CATEGORY_NAMES = map
+    }
+  } catch (e) {
+    console.warn('加载训练类别失败:', e)
+  }
+}
+
+loadTrainingCategories()
+
+// 将检测返回的 label 翻译成可读名称
+function displayLabel(label) {
+  return CATEGORY_NAMES[label] || LABEL_NAMES[label] || label
+}
 
 const styles = {
   card: {
@@ -97,8 +132,18 @@ export default function OfflineAnalysis({ apiBaseUrl }) {
   const [error, setError] = useState(null)
   const [cameraId, setCameraId] = useState('')
   const [skipFrames, setSkipFrames] = useState(5)
+  const [models, setModels] = useState([])
+  const [selectedModel, setSelectedModel] = useState('yolo11n.pt')
   const [dragActive, setDragActive] = useState(false)
   const fileInputRef = useRef(null)
+
+  // 加载已训练模型列表
+  useEffect(() => {
+    fetch('/api/models')
+      .then((res) => res.json())
+      .then((data) => setModels(Array.isArray(data) ? data : []))
+      .catch(() => {})
+  }, [])
 
   const handleDrop = (e) => {
     e.preventDefault()
@@ -130,15 +175,21 @@ export default function OfflineAnalysis({ apiBaseUrl }) {
 
     const formData = new FormData()
     formData.append('file', file)
-    if (cameraId) formData.append('camera_id', cameraId)
-    formData.append('skip_frames', skipFrames)
 
     // 判断是图片还是视频
     const isImage = file.type.startsWith('image/')
     const endpoint = isImage ? '/analyze/image' : '/analyze/video'
 
+    // 模型路径、摄像头ID、帧采样间隔作为查询参数传递
+    const params = new URLSearchParams()
+    if (selectedModel) params.append('model_path', selectedModel)
+    if (cameraId) params.append('camera_id', cameraId)
+    if (!isImage) params.append('skip_frames', skipFrames)
+    const qs = params.toString()
+    const url = `${apiBaseUrl}${endpoint}${qs ? '?' + qs : ''}`
+
     try {
-      const res = await fetch(`${apiBaseUrl}${endpoint}`, {
+      const res = await fetch(url, {
         method: 'POST',
         body: formData,
       })
@@ -239,6 +290,23 @@ export default function OfflineAnalysis({ apiBaseUrl }) {
               </div>
             </div>
 
+            {/* 模型选择 */}
+            <div style={{ marginTop: 16 }}>
+              <label style={{ display: 'block', fontSize: 11, color: 'var(--color-text-muted)', marginBottom: 6 }}>选择模型</label>
+              <select
+                value={selectedModel}
+                onChange={(e) => setSelectedModel(e.target.value)}
+                style={styles.input}
+              >
+                <option value="yolo11n.pt">默认模型 (yolo11)</option>
+                {models.map((m) => (
+                  <option key={m.path} value={m.path}>
+                    {modelDisplayName(m.path)} ({m.size_mb} MB)
+                  </option>
+                ))}
+              </select>
+            </div>
+
             {/* 分析按钮 */}
             <button
               onClick={analyzeFile}
@@ -315,7 +383,7 @@ export default function OfflineAnalysis({ apiBaseUrl }) {
                           fontSize: 12,
                         }}
                       >
-                        {LABEL_NAMES[d.label] || d.label} {((d.confidence || 0) * 100).toFixed(0)}%
+                        {displayLabel(d.label)} {((d.confidence || 0) * 100).toFixed(0)}%
                       </span>
                     ))}
                   </div>
@@ -330,7 +398,7 @@ export default function OfflineAnalysis({ apiBaseUrl }) {
                     <div key={i} style={{ display: 'flex', alignItems: 'center', gap: 12, padding: 10, background: 'rgba(239, 68, 68, 0.05)', borderRadius: 8, marginBottom: 8 }}>
                       <span style={{ background: 'var(--color-accent-red)', color: '#fff', borderRadius: 6, padding: '4px 8px', fontSize: 10, fontWeight: 600 }}>ALERT</span>
                       <span style={{ flex: 1, color: 'var(--color-text-primary)', fontSize: 13 }}>
-                        {LABEL_NAMES[a.label] || a.label} {((a.confidence || 0) * 100).toFixed(0)}%
+                        {displayLabel(a.label)} {((a.confidence || 0) * 100).toFixed(0)}%
                       </span>
                       <span style={{ fontSize: 11, color: 'var(--color-text-muted)' }}>
                         {a.frame ? `帧 ${a.frame}` : a.camera_id}

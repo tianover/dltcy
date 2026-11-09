@@ -53,6 +53,23 @@ const styles = {
 export default function App() {
   const [tab, setTab] = useState('annotation')
   const [status, setStatus] = useState({ online: false, trainingOnline: false, checking: true })
+  const [authStatus, setAuthStatus] = useState('checking')
+  const [username, setUsername] = useState('')
+  const [password, setPassword] = useState('')
+  const [authError, setAuthError] = useState('')
+
+  useEffect(() => {
+    fetch('/api/auth/session')
+      .then(async (response) => {
+        if (!response.ok) throw new Error('无法连接认证服务')
+        const session = await response.json()
+        setAuthStatus(session.authenticated ? 'authenticated' : 'unauthenticated')
+      })
+      .catch(() => {
+        setAuthError('无法连接服务，请确认后端已启动后重试')
+        setAuthStatus('error')
+      })
+  }, [])
 
   // 真实检测后端健康状态
   useEffect(() => {
@@ -92,6 +109,84 @@ export default function App() {
     const interval = setInterval(checkHealth, 10000)
     return () => clearInterval(interval)
   }, [])
+
+  const login = async (event) => {
+    event.preventDefault()
+    setAuthError('')
+    try {
+      const response = await fetch('/api/auth/login', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ username, password }),
+      })
+      const result = await response.json()
+      if (!response.ok) throw new Error(result.detail || '登录失败')
+      setPassword('')
+      setAuthStatus('authenticated')
+    } catch (error) {
+      setAuthError(error.message)
+    }
+  }
+
+  const logout = async () => {
+    try {
+      const response = await fetch('/api/auth/logout', { method: 'POST' })
+      if (!response.ok) throw new Error('退出登录失败')
+      setAuthStatus('unauthenticated')
+    } catch (error) {
+      setAuthError(error.message)
+    }
+  }
+
+  if (authStatus !== 'authenticated') {
+    return (
+      <div style={{ ...styles.container, display: 'grid', placeItems: 'center', padding: 24 }}>
+        <form
+          onSubmit={login}
+          style={{
+            width: 'min(100%, 380px)',
+            padding: 32,
+            background: 'var(--color-bg-secondary)',
+            border: '1px solid var(--color-border)',
+            borderRadius: 16,
+          }}
+        >
+          <h1 style={{ margin: '0 0 8px', fontSize: 20 }}>通用视频目标检测系统</h1>
+          <p style={{ margin: '0 0 24px', color: 'var(--color-text-muted)', fontSize: 13 }}>
+            {authStatus === 'checking' ? '正在验证登录状态…' : '请使用管理员账号登录'}
+          </p>
+          {authStatus !== 'checking' && (
+            <>
+              <label style={{ display: 'block', marginBottom: 6, fontSize: 12 }}>用户名</label>
+              <input
+                autoComplete="username"
+                value={username}
+                onChange={(event) => setUsername(event.target.value)}
+                style={loginInputStyle}
+              />
+              <label style={{ display: 'block', margin: '16px 0 6px', fontSize: 12 }}>密码</label>
+              <input
+                type="password"
+                autoComplete="current-password"
+                value={password}
+                onChange={(event) => setPassword(event.target.value)}
+                style={loginInputStyle}
+              />
+              {authError && (
+                <p role="alert" style={{ color: 'var(--color-accent-red)', fontSize: 12 }}>{authError}</p>
+              )}
+              <button
+                type="submit"
+                style={{ ...styles.navButton, ...styles.navButtonActive, width: '100%', justifyContent: 'center', marginTop: 20 }}
+              >
+                登录
+              </button>
+            </>
+          )}
+        </form>
+      </div>
+    )
+  }
 
   return (
     <div style={styles.container}>
@@ -164,6 +259,13 @@ export default function App() {
                 </>
               )}
             </div>
+            <button
+              type="button"
+              onClick={logout}
+              style={{ ...styles.navButton, padding: '8px 12px', border: '1px solid var(--color-border)' }}
+            >
+              退出登录
+            </button>
           </div>
         </div>
       </header>
@@ -178,4 +280,15 @@ export default function App() {
       </main>
     </div>
   )
+}
+
+const loginInputStyle = {
+  boxSizing: 'border-box',
+  width: '100%',
+  padding: '10px 12px',
+  borderRadius: 8,
+  border: '1px solid var(--color-border)',
+  background: 'var(--color-bg-tertiary)',
+  color: 'var(--color-text-primary)',
+  fontSize: 14,
 }

@@ -1,25 +1,37 @@
-# ── Stage 1: Build ──────────────────────────────────────────────────────────
+# 通用视频目标检测系统 - 前端 Dockerfile
+# 多阶段构建：Node 18 构建 + nginx:alpine 托管
+
+# 构建阶段
 FROM node:18-alpine AS builder
+
+# 设置npm镜像源（国内）
+RUN npm config set registry https://registry.npmmirror.com
 
 WORKDIR /app
 
+# 复制package文件
 COPY package.json package-lock.json* ./
-RUN npm ci
 
+# 安装依赖
+RUN npm ci --legacy-peer-deps
+
+# 复制源代码
 COPY . .
 
-# nginx.conf needed for serving stage but excluded by .dockerignore (deploy/)
-# Copy it explicitly before build so it survives in the stage
-COPY deploy/nginx.conf .
-
+# 构建生产版本
 RUN npm run build
 
-# ── Stage 2: Serve ─────────────────────────────────────────────────────────
+# 生产阶段
 FROM nginx:alpine
 
-COPY --from=builder /app/dist /usr/share/nginx/html
-COPY --from=builder /app/nginx.conf /etc/nginx/nginx.conf
+# 复制nginx配置
+COPY deploy/nginx.conf /etc/nginx/nginx.conf
 
+# 从构建阶段复制打包产物（dist/index.html 已包含主题 CSS 与打包后的资源引用）
+COPY --from=builder /app/dist /usr/share/nginx/html
+
+# 暴露端口
 EXPOSE 3000
 
+# 启动nginx
 CMD ["nginx", "-g", "daemon off;"]
